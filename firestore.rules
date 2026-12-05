@@ -1,0 +1,127 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidVaultMeta(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.keySalt is string && data.keySalt.size() >= 16 && data.keySalt.size() <= 128 &&
+             data.keyVerifier is string && data.keyVerifier.size() >= 16 && data.keyVerifier.size() <= 512 &&
+             data.keyFingerprint is string && data.keyFingerprint.size() >= 8 && data.keyFingerprint.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEncryptedSyncRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.ciphertext is string && data.ciphertext.size() >= 16 && data.ciphertext.size() <= 16384 &&
+             data.recordVersion is int && data.recordVersion >= 1 && data.recordVersion <= 100 &&
+             data.deleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/vault_meta/{metaId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(metaId);
+      allow create: if isOwner(userId) &&
+                       isValidId(metaId) &&
+                       incoming().keys().hasAll(['userId', 'keySalt', 'keyVerifier', 'keyFingerprint', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'keySalt', 'keyVerifier', 'keyFingerprint', 'createdAt', 'updatedAt']) &&
+                       isValidVaultMeta(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(metaId) &&
+                       isValidVaultMeta(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['keySalt', 'keyVerifier', 'keyFingerprint', 'updatedAt']);
+    }
+
+    match /users/{userId}/encrypted_bookmarks/{recordId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(recordId);
+      allow create: if isOwner(userId) &&
+                       isValidId(recordId) &&
+                       incoming().keys().hasAll(['userId', 'ciphertext', 'recordVersion', 'deleted', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'ciphertext', 'recordVersion', 'deleted', 'createdAt', 'updatedAt']) &&
+                       isValidEncryptedSyncRecord(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(recordId) &&
+                       isValidEncryptedSyncRecord(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['ciphertext', 'recordVersion', 'deleted', 'updatedAt']);
+    }
+
+    match /users/{userId}/encrypted_history/{recordId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(recordId);
+      allow create: if isOwner(userId) &&
+                       isValidId(recordId) &&
+                       incoming().keys().hasAll(['userId', 'ciphertext', 'recordVersion', 'deleted', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'ciphertext', 'recordVersion', 'deleted', 'createdAt', 'updatedAt']) &&
+                       isValidEncryptedSyncRecord(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(recordId) &&
+                       isValidEncryptedSyncRecord(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['ciphertext', 'recordVersion', 'deleted', 'updatedAt']);
+    }
+
+    match /users/{userId}/encrypted_settings/{recordId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(recordId);
+      allow create: if isOwner(userId) &&
+                       isValidId(recordId) &&
+                       incoming().keys().hasAll(['userId', 'ciphertext', 'recordVersion', 'deleted', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'ciphertext', 'recordVersion', 'deleted', 'createdAt', 'updatedAt']) &&
+                       isValidEncryptedSyncRecord(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(recordId) &&
+                       isValidEncryptedSyncRecord(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['ciphertext', 'recordVersion', 'deleted', 'updatedAt']);
+    }
+
+    match /users/{userId}/encrypted_tabs/{recordId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(recordId);
+      allow create: if isOwner(userId) &&
+                       isValidId(recordId) &&
+                       incoming().keys().hasAll(['userId', 'ciphertext', 'recordVersion', 'deleted', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'ciphertext', 'recordVersion', 'deleted', 'createdAt', 'updatedAt']) &&
+                       isValidEncryptedSyncRecord(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(recordId) &&
+                       isValidEncryptedSyncRecord(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['ciphertext', 'recordVersion', 'deleted', 'updatedAt']);
+    }
+  }
+}

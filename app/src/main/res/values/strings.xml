@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Kestrel</string>
+    <string name="tagline_browser">Moteur Chromium • Extensions Web • Outils Pro</string>
+    <string name="sign_in_google">Se connecter avec Google</string>
+    <string name="continue_offline_local">Continuer hors ligne (local uniquement)</string>
+    <string name="omnibox_placeholder">Rechercher ou saisir une URL…</string>
+    <string name="tab_start_page">Nouvel onglet</string>
+    <string name="tab_private">Navigation privée</string>
+    <string name="adblock_label">Bouclier anti-pub</string>
+    <string name="offline_mode_label">Mode hors ligne strict</string>
+    <string name="extensions_title">Extensions Web</string>
+    <string name="bookmarks_history_title">Favoris &amp; Historique</string>
+    <string name="offline_vault_title">Pages hors ligne</string>
+    <string name="settings_title">Paramètres &amp; Personnalisation</string>
+    <string name="sync_e2ee_title">Synchronisation chiffrée E2EE</string>
+    <string name="passwords_title">Mots de passe</string>
+    <string name="devtools_title">Outils d\'analyse</string>
+    <string name="about_title">À propos</string>
+    <string name="autofill_service_label">Kestrel Passwords</string>
+    <string name="widget_search_label">Recherche Kestrel</string>
+</resources>

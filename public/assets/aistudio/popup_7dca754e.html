@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <h1>pr.social Auto</h1>
+
+  <label>Reprendre à l'étape</label>
+  <select id="resume">
+    <option value="">Automatique (début)</option>
+    <option value="row">Ligne / ouverture</option>
+    <option value="start">Après Commencer</option>
+    <option value="ready">Après le lien</option>
+    <option value="verify">Après vérification</option>
+    <option value="next">Avant suivante</option>
+  </select>
+
+  <label class="row"><input type="checkbox" id="never"> Ne jamais s'arrêter (réessaie en boucle)</label>
+
+  <div class="btns">
+    <button id="go" class="primary">Démarrer</button>
+    <button id="stop">Stop</button>
+    <button id="dump">Exporter comportement</button>
+  </div>
+
+  <pre id="log"></pre>
+
+  <script src="popup.js"></script>
+</body>
+</html>

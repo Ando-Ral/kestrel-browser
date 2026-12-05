@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "pr.social Instagram Auto",
+  "version": "1.3",
+  "description": "Automatise les tâches Instagram sur pr.social",
+  "permissions": ["tabs", "scripting", "storage", "alarms", "webRequest", "cookies", "downloads"],
+  "host_permissions": [
+    "https://pr.social/*",
+    "https://www.instagram.com/*",
+    "https://*.instagram.com/*",
+    "https://*.cdninstagram.com/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html" }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kestrel",
+  "description": "Navigateur Android léger basé sur Chromium avec extensions Web non empaquetées, outils d'analyse, gestionnaire de mots de passe chiffré, bloqueur de publicités intégré, mode hors ligne et synchronisation E2EE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

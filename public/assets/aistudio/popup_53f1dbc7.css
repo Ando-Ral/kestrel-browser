@@ -1,0 +1,9 @@
+body { font: 13px system-ui, sans-serif; width: 320px; padding: 12px; margin: 0; }
+h1 { font-size: 15px; margin: 0 0 10px; }
+label { display: block; margin: 8px 0 4px; font-weight: 600; }
+label.row { font-weight: 400; }
+select { width: 100%; padding: 4px; }
+.btns { display: flex; gap: 6px; margin: 12px 0; }
+button { flex: 1; padding: 6px; cursor: pointer; }
+button.primary { background: #2d7; color: #000; border: none; font-weight: 700; }
+#log { background: #111; color: #0f0; font: 11px monospace; height: 180px; overflow: auto; padding: 6px; margin: 0; white-space: pre-wrap; }

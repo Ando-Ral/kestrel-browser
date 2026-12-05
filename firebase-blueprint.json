@@ -1,0 +1,106 @@
+{
+  "entities": {
+    "VaultMeta": {
+      "title": "VaultMeta",
+      "description": "End-to-end encryption key derivation metadata (public salt, encrypted verifier, and key fingerprint; never stores plaintext secrets).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "keySalt": {
+          "type": "string",
+          "description": "Base64-encoded 16-byte PBKDF2 salt."
+        },
+        "keyVerifier": {
+          "type": "string",
+          "description": "Base64-encoded AES-256-GCM encrypted verification block."
+        },
+        "keyFingerprint": {
+          "type": "string",
+          "description": "Short SHA-256 visual fingerprint of the derived E2EE key."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "keySalt",
+        "keyVerifier",
+        "keyFingerprint",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EncryptedSyncRecord": {
+      "title": "EncryptedSyncRecord",
+      "description": "AES-256-GCM encrypted bookmark or history payload synchronized across user devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "ciphertext": {
+          "type": "string",
+          "description": "Base64-encoded IV + AES-256-GCM ciphertext of the record JSON."
+        },
+        "recordVersion": {
+          "type": "integer",
+          "description": "Payload schema version."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "Tombstone flag for encrypted cross-device deletion."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "ciphertext",
+        "recordVersion",
+        "deleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/vault_meta/{metaId}": {
+      "schema": {
+        "$ref": "#/entities/VaultMeta"
+      },
+      "description": "Per-user E2EE vault configuration metadata."
+    },
+    "/users/{userId}/encrypted_bookmarks/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/EncryptedSyncRecord"
+      },
+      "description": "Per-user end-to-end encrypted bookmarks collection."
+    },
+    "/users/{userId}/encrypted_history/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/EncryptedSyncRecord"
+      },
+      "description": "Per-user end-to-end encrypted browsing history collection."
+    }
+  }
+}
