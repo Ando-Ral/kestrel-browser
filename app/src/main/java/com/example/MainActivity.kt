@@ -47,6 +47,7 @@ import com.example.engine.OfflineSnapshotManager
 import com.example.ui.BrowserDestination
 import com.example.ui.BrowserViewModel
 import com.example.ui.attemptAutoSignIn
+import com.example.ui.safeFirebaseAuthOrNull
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.AuthAndWelcomeScreen
 import com.example.ui.screens.BiometricLockOverlay
@@ -62,9 +63,7 @@ import com.example.ui.screens.TabSwitcherScreen
 import com.example.ui.signOutGoogle
 import com.example.ui.theme.KestrelTheme
 import com.example.widget.KestrelSearchWidgetProvider
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -139,25 +138,30 @@ fun KestrelAppRoot(
     val settingsStore = remember(context) { SettingsDataStore(context) }
     val appSettings by settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = BrowserSettings())
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var offlineLocalChosen by rememberSaveable { mutableStateOf(false) }
+    val firebaseAuth = remember { safeFirebaseAuthOrNull() }
+    var currentUser by remember { mutableStateOf(firebaseAuth?.currentUser) }
+    var offlineLocalChosen by rememberSaveable { mutableStateOf(firebaseAuth == null) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(firebaseAuth) {
+        if (firebaseAuth == null) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+            }
+            firebaseAuth.addAuthStateListener(listener)
+            onDispose { firebaseAuth.removeAuthStateListener(listener) }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    LaunchedEffect(Unit) {
-        if (currentUser == null && !offlineLocalChosen) {
+    LaunchedEffect(firebaseAuth) {
+        if (firebaseAuth != null && currentUser == null && !offlineLocalChosen) {
             withFrameNanos { }
             delay(300L)
             attemptAutoSignIn(
                 context = context,
                 credentialManager = CredentialManager.create(context),
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                onAuthSuccess = { currentUser = firebaseAuth.currentUser },
                 onUnauthenticated = {},
                 scope = scope
             )
@@ -171,7 +175,7 @@ fun KestrelAppRoot(
         val activeUser = currentUser
         if (activeUser == null && !offlineLocalChosen) {
             AuthAndWelcomeScreen(
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                onAuthSuccess = { currentUser = firebaseAuth?.currentUser },
                 onContinueOfflineOnly = { offlineLocalChosen = true }
             )
         } else {
@@ -187,7 +191,7 @@ fun KestrelAppRoot(
                     onConsumeExternalUrl = onConsumeExternalUrl,
                     onVideoFullscreenChanged = onVideoFullscreenChanged,
                     onRequestAuthScreen = { offlineLocalChosen = false },
-                    onRefreshAuthState = { currentUser = Firebase.auth.currentUser },
+                    onRefreshAuthState = { currentUser = firebaseAuth?.currentUser },
                     onSignOutComplete = {
                         offlineLocalChosen = false
                         currentUser = null
