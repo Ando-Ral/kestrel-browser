@@ -139,7 +139,7 @@ data class BrowserSettings(
     val scratchpadNote: String = "",
     val seededDefaultMediaExt: Boolean = false,
     val seededPrSocialExt: Boolean = false,
-    val updateManifestUrl: String = "https://api.github.com/repos/ralambomananaando/kestrel-browser/releases/latest",
+    val updateManifestUrl: String = "https://api.github.com/repos/Ando-Ral/kestrel-browser/releases/latest",
     val biometricLockPrivateTabs: Boolean = false,
     val biometricLockPasswords: Boolean = false,
     val biometricLockSensitiveDownloads: Boolean = false,
@@ -258,7 +258,8 @@ class SettingsDataStore(context: Context) {
             seededDefaultMediaExt = prefs[Keys.SEEDED_DEFAULT_MEDIA_EXT] ?: false,
             seededPrSocialExt = prefs[Keys.SEEDED_PR_SOCIAL_EXT] ?: false,
             updateManifestUrl = prefs[Keys.UPDATE_MANIFEST_URL]
-                ?: "https://api.github.com/repos/ralambomananaando/kestrel-browser/releases/latest",
+                ?.takeUnless { it == "https://api.github.com/repos/ralambomananaando/kestrel-browser/releases/latest" }
+                ?: "https://api.github.com/repos/Ando-Ral/kestrel-browser/releases/latest",
             biometricLockPrivateTabs = prefs[Keys.BIOMETRIC_LOCK_PRIVATE] ?: false,
             biometricLockPasswords = prefs[Keys.BIOMETRIC_LOCK_PASSWORDS] ?: false,
             biometricLockSensitiveDownloads = prefs[Keys.BIOMETRIC_LOCK_DOWNLOADS] ?: false,
