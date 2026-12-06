@@ -10,6 +10,32 @@ val Midnight800 = Color(0xFF26344D)
 val Midnight700 = Color(0xFF2F405E)
 val Midnight600 = Color(0xFF394D70)
 
+// Pure OLED AMOLED Foundations (#000000 battery-saving dark)
+val Amoled000 = Color(0xFF000000)
+val Amoled050 = Color(0xFF07090D)
+val Amoled100 = Color(0xFF0D1117)
+val Amoled150 = Color(0xFF151B24)
+val Amoled200 = Color(0xFF1E2633)
+val Amoled300 = Color(0xFF2B3648)
+
+// Warm Paper Sepia Eye-Care Foundations
+val Sepia50 = Color(0xFFFBF6EC)
+val Sepia100 = Color(0xFFF4ECDC)
+val Sepia150 = Color(0xFFECE1CC)
+val Sepia200 = Color(0xFFE0D1B6)
+val Sepia300 = Color(0xFFCBB898)
+val SepiaInk900 = Color(0xFF3A2A1C)
+val SepiaInk600 = Color(0xFF6B5744)
+
+// Stealth Obsidian-Violet Private Browsing Foundations
+val Stealth950 = Color(0xFF0E0B18)
+val Stealth900 = Color(0xFF151024)
+val Stealth850 = Color(0xFF1D1633)
+val Stealth800 = Color(0xFF251D40)
+val Stealth700 = Color(0xFF332856)
+val StealthPrimary = Color(0xFFA78BFA)
+val StealthPrimaryContainer = Color(0xFF2E2252)
+
 // Soft Ice-Blue White Light Foundations ("bleu un peu blanc", zero harsh glare)
 val IceBlue50 = Color(0xFFF6F9FE)   // Soft alabaster-blue cards
 val IceBlue100 = Color(0xFFEDF3FB)  // Main airy ice-blue-white background

@@ -42,7 +42,9 @@ import com.example.engine.AppUpdateManager
 import com.example.engine.EncryptionBackupManager
 import com.example.engine.ExtensionManager
 import com.example.engine.FaviconAndSearchService
+import com.example.engine.KestrelBotRuntime
 import com.example.engine.KestrelDownloadEngine
+import com.example.engine.MediaPlaybackService
 import com.example.engine.OfflineSnapshotManager
 import com.example.ui.BrowserDestination
 import com.example.ui.BrowserViewModel
@@ -75,6 +77,8 @@ class MainActivity : ComponentActivity() {
     private var pendingWidgetAction by mutableStateOf<String?>(null)
     private var pendingExternalUrl by mutableStateOf<String?>(null)
     private var activeVideoFullscreen = false
+    private var autoPipVideoActive = false
+    private var isInPipMode by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,9 +88,11 @@ class MainActivity : ComponentActivity() {
             KestrelAppRoot(
                 pendingWidgetAction = pendingWidgetAction,
                 pendingExternalUrl = pendingExternalUrl,
+                isInPipMode = isInPipMode,
                 onConsumeWidgetAction = { pendingWidgetAction = null },
                 onConsumeExternalUrl = { pendingExternalUrl = null },
-                onVideoFullscreenChanged = { activeVideoFullscreen = it }
+                onVideoFullscreenChanged = { activeVideoFullscreen = it },
+                onAutoPipVideoChanged = { autoPipVideoActive = it }
             )
         }
     }
@@ -97,9 +103,17 @@ class MainActivity : ComponentActivity() {
         consumeIntentExtras(intent)
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (activeVideoFullscreen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if ((activeVideoFullscreen || autoPipVideoActive) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
                 val params = android.app.PictureInPictureParams.Builder()
                     .setAspectRatio(android.util.Rational(16, 9))
@@ -129,13 +143,15 @@ class MainActivity : ComponentActivity() {
 fun KestrelAppRoot(
     pendingWidgetAction: String?,
     pendingExternalUrl: String?,
+    isInPipMode: Boolean = false,
     onConsumeWidgetAction: () -> Unit,
     onConsumeExternalUrl: () -> Unit,
-    onVideoFullscreenChanged: (Boolean) -> Unit
+    onVideoFullscreenChanged: (Boolean) -> Unit,
+    onAutoPipVideoChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val settingsStore = remember(context) { SettingsDataStore(context) }
+    val settingsStore = remember(context) { KestrelBotRuntime.settingsStore(context) }
     val appSettings by settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = BrowserSettings())
 
     val firebaseAuth = remember { safeFirebaseAuthOrNull() }
@@ -170,7 +186,10 @@ fun KestrelAppRoot(
 
     KestrelTheme(
         themeMode = appSettings.themeMode,
-        accentTheme = appSettings.accentTheme
+        accentTheme = appSettings.accentTheme,
+        dynamicColorEnabled = appSettings.dynamicColorEnabled,
+        cornerStyle = appSettings.cornerStyle,
+        wallpaperSeedArgb = appSettings.wallpaperAccentColorArgb
     ) {
         val activeUser = currentUser
         if (activeUser == null && !offlineLocalChosen) {
@@ -187,9 +206,11 @@ fun KestrelAppRoot(
                     currentUserName = activeUser?.displayName,
                     pendingWidgetAction = pendingWidgetAction,
                     pendingExternalUrl = pendingExternalUrl,
+                    isInPipMode = isInPipMode,
                     onConsumeWidgetAction = onConsumeWidgetAction,
                     onConsumeExternalUrl = onConsumeExternalUrl,
                     onVideoFullscreenChanged = onVideoFullscreenChanged,
+                    onAutoPipVideoChanged = onAutoPipVideoChanged,
                     onRequestAuthScreen = { offlineLocalChosen = false },
                     onRefreshAuthState = { currentUser = firebaseAuth?.currentUser },
                     onSignOutComplete = {
@@ -209,9 +230,11 @@ private fun AuthenticatedOrOfflineBrowser(
     currentUserName: String?,
     pendingWidgetAction: String?,
     pendingExternalUrl: String?,
+    isInPipMode: Boolean,
     onConsumeWidgetAction: () -> Unit,
     onConsumeExternalUrl: () -> Unit,
     onVideoFullscreenChanged: (Boolean) -> Unit,
+    onAutoPipVideoChanged: (Boolean) -> Unit,
     onRequestAuthScreen: () -> Unit,
     onRefreshAuthState: () -> Unit,
     onSignOutComplete: () -> Unit
@@ -226,15 +249,15 @@ private fun AuthenticatedOrOfflineBrowser(
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val dao = BrowserDatabase.getInstance(app).browserDao()
-                val settingsStore = SettingsDataStore(app)
-                val adBlockEngine = AdBlockEngine()
-                val extensionManager = ExtensionManager(app, dao, adBlockEngine)
+                KestrelBotRuntime.ensureInitialized(app)
+                val dao = KestrelBotRuntime.dao(app)
+                val settingsStore = KestrelBotRuntime.settingsStore(app)
+                val adBlockEngine = KestrelBotRuntime.adBlockEngine
+                val extensionManager = KestrelBotRuntime.extensionManager(app)
                 val offlineSnapshotManager = OfflineSnapshotManager(app, dao)
                 val passwordVaultManager = PasswordVaultManager()
                 val e2eeCryptoManager = E2eeCryptoManager(app)
-                val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-                val downloadEngine = KestrelDownloadEngine(app, dao, downloadScope)
+                val downloadEngine = KestrelBotRuntime.downloadEngine(app)
                 val appUpdateManager = AppUpdateManager(app)
                 val faviconService = FaviconAndSearchService(app)
                 val backupManager = EncryptionBackupManager(app, dao, passwordVaultManager)
@@ -285,6 +308,7 @@ private fun AuthenticatedOrOfflineBrowser(
     val appCacheMb by viewModel.appCacheMb.collectAsStateWithLifecycle()
     val remoteAdBlockRuleCount by viewModel.remoteAdBlockRuleCount.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+    val otaSyncState by viewModel.otaSyncState.collectAsStateWithLifecycle()
     val resourceSnapshot by viewModel.resourceSnapshot.collectAsStateWithLifecycle()
     val syncState by viewModel.e2eeSyncState.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
@@ -297,6 +321,9 @@ private fun AuthenticatedOrOfflineBrowser(
     val readingList by viewModel.readingList.collectAsStateWithLifecycle()
     val extensionDebugLogs by viewModel.extensionDebugLogs.collectAsStateWithLifecycle()
     val biometricUnlocked by viewModel.biometricUnlocked.collectAsStateWithLifecycle()
+    val botSnapshot by viewModel.botSnapshot.collectAsStateWithLifecycle()
+    val notifPanelPinned by viewModel.notifPanelPinned.collectAsStateWithLifecycle()
+    val pendingOpenAndoBotPopup by viewModel.pendingOpenAndoBotPopup.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -311,8 +338,17 @@ private fun AuthenticatedOrOfflineBrowser(
 
     var triggerVoiceSearch by remember { mutableStateOf(false) }
 
-    LaunchedEffect(fullscreenVideoView) {
+    val mediaStatus by MediaPlaybackService.status.collectAsStateWithLifecycle()
+
+    LaunchedEffect(fullscreenVideoView, settings.autoPipOnVideoEnabled, mediaStatus, destination) {
         onVideoFullscreenChanged(fullscreenVideoView != null)
+        onAutoPipVideoChanged(
+            fullscreenVideoView != null ||
+                (settings.autoPipOnVideoEnabled &&
+                    mediaStatus.isActive &&
+                    !mediaStatus.isPaused &&
+                    destination == BrowserDestination.BROWSER)
+        )
     }
 
     LaunchedEffect(pendingWidgetAction) {
@@ -332,6 +368,10 @@ private fun AuthenticatedOrOfflineBrowser(
             KestrelSearchWidgetProvider.ACTION_VOICE -> {
                 viewModel.openUrlInActiveTab("kestrel://start")
                 triggerVoiceSearch = true
+                onConsumeWidgetAction()
+            }
+            KestrelSearchWidgetProvider.ACTION_OPEN_ANDO_BOT -> {
+                viewModel.openAndoBotFromExternal()
                 onConsumeWidgetAction()
             }
             else -> Unit
@@ -373,6 +413,7 @@ private fun AuthenticatedOrOfflineBrowser(
             savedCredentials = savedCredentials,
             resourceSnapshot = resourceSnapshot,
             statusBanner = statusBanner,
+            isInPipMode = isInPipMode,
             triggerVoiceSearch = triggerVoiceSearch,
             onConsumeVoiceTrigger = { triggerVoiceSearch = false },
             onOpenAuthForSync = onRequestAuthScreen,
@@ -450,6 +491,12 @@ private fun AuthenticatedOrOfflineBrowser(
                     onInspectM3u8VariantsJson = { m3u8Url -> viewModel.inspectM3u8VariantsJson(m3u8Url) },
                     onInstallIframeMediaExt = { viewModel.installDefaultIframeMediaExtension(openPanelImmediately = true) },
                     onInstallPrSocialExt = { viewModel.installBuiltinPrSocialExtension(openPanelImmediately = true) },
+                    botSnapshot = botSnapshot,
+                    notifPanelPinned = notifPanelPinned,
+                    openAndoBotSignal = pendingOpenAndoBotPopup,
+                    onConsumeOpenAndoBotSignal = { viewModel.consumeOpenAndoBotPopup() },
+                    onToggleAndoBotNotifMode = { viewModel.setAndoBotNotifMode(it) },
+                    onPinAndoBotWidget = { viewModel.pinAndoBotWidget() },
                     isInstallingChromeExt = isInstallingExtension,
                     onInstallFromChromeWebStore = { viewModel.installExtensionFromChromeStore(it) },
                     onOpenChromeWebStoreBrowser = {
@@ -564,12 +611,20 @@ private fun AuthenticatedOrOfflineBrowser(
                     profiles = profiles,
                     appCacheMb = appCacheMb,
                     updateCheckState = updateCheckState,
+                    otaSyncState = otaSyncState,
                     resourceSnapshot = resourceSnapshot,
                     currentUserEmail = currentUserEmail,
                     savedPasswordsCount = savedCredentials.size,
                     e2eeSyncState = syncState,
                     onSetThemeMode = { viewModel.setThemeMode(it) },
                     onSetAccentTheme = { viewModel.setAccentTheme(it) },
+                    onSetDynamicColorEnabled = { viewModel.setDynamicColorEnabled(it) },
+                    onSetCornerStyle = { viewModel.setCornerStyle(it) },
+                    onSetDynamicSiteTintEnabled = { viewModel.setDynamicSiteTintEnabled(it) },
+                    onSetGlassBarsEnabled = { viewModel.setGlassBarsEnabled(it) },
+                    onSetWallpaperBlurDp = { viewModel.setWallpaperBlurDp(it) },
+                    onSetWallpaperDimAlpha = { viewModel.setWallpaperDimAlpha(it) },
+                    onClearWallpaperAccentSeed = { viewModel.clearWallpaperAccentSeed() },
                     onSetAddressBarPosition = { viewModel.setAddressBarPosition(it) },
                     onSetAddressBarSwipeTabsEnabled = { viewModel.setAddressBarSwipeTabsEnabled(it) },
                     onSetTabLayoutStyle = { viewModel.setTabLayoutStyle(it) },
@@ -594,6 +649,11 @@ private fun AuthenticatedOrOfflineBrowser(
                     onSetAutoConnectGoogleWeb = { viewModel.setAutoConnectGoogleWeb(it) },
                     onSetLiveSearchSuggestions = { viewModel.setLiveSearchSuggestions(it) },
                     onSetBackgroundAudioEnabled = { viewModel.setBackgroundAudioEnabled(it) },
+                    onSetAutoPipOnVideoEnabled = { viewModel.setAutoPipOnVideoEnabled(it) },
+                    onToggleDarkWebBypassHost = { viewModel.toggleDarkWebBypassForHost(it) },
+                    onSetBotMinBatteryPercent = { viewModel.setBotMinBatteryPercent(it) },
+                    onSetBotWifiOnly = { viewModel.setBotWifiOnly(it) },
+                    onSetBotHourlyLimit = { viewModel.setBotHourlyLimit(it) },
                     onSetCustomUserAgent = { viewModel.setCustomUserAgent(it) },
                     onSetMaxActiveTabs = { viewModel.setMaxActiveTabsInMemory(it) },
                     onSetAutoHibernationMinutes = { viewModel.setAutoHibernationMinutes(it) },
@@ -615,6 +675,8 @@ private fun AuthenticatedOrOfflineBrowser(
                     onOpenPasswords = { viewModel.navigateToDestination(BrowserDestination.PASSWORDS) },
                     onOpenAbout = { viewModel.navigateToDestination(BrowserDestination.ABOUT) },
                     onOpenUpdateDialog = { viewModel.openAppUpdateDialog() },
+                    onToggleOtaAutoSync = { viewModel.setOtaAutoSyncEnabled(it) },
+                    onSyncOtaNow = { viewModel.syncInternalOtaNow(forceFilters = true, silent = false) },
                     onGoogleSignInSuccess = onRefreshAuthState,
                     onSignOut = performSignOut,
                     onBack = { viewModel.navigateToDestination(BrowserDestination.BROWSER) }
@@ -626,7 +688,10 @@ private fun AuthenticatedOrOfflineBrowser(
                     resourceSnapshot = resourceSnapshot,
                     totalAdsBlocked = settings.totalAdsBlocked,
                     updateCheckState = updateCheckState,
+                    otaSyncState = otaSyncState,
+                    otaContentVersionName = settings.otaContentVersionName,
                     onCheckForUpdates = { viewModel.checkForAppUpdates() },
+                    onSyncOtaNow = { viewModel.syncInternalOtaNow(forceFilters = true, silent = false) },
                     onOpenUpdateDialog = { viewModel.openAppUpdateDialog() },
                     onBack = { viewModel.navigateToDestination(BrowserDestination.BROWSER) }
                 )

@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -14,6 +17,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -96,11 +100,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.local.ExtensionEntity
 import com.example.data.local.UserscriptEntity
+import com.example.engine.AndoBotSnapshot
+import com.example.engine.BuiltinPrSocialExtensionSource
 import com.example.engine.ExtensionContextMenuItem
 import com.example.engine.ExtensionDebugLogEntry
 import com.example.engine.ExtensionFileEntry
 import com.example.engine.ExtensionManager
 import com.example.engine.ExtensionManifestParser
+import com.example.engine.KestrelBotRuntime
 import com.example.engine.UserscriptCodec
 import com.example.ui.theme.JetBrainsMonoFamily
 import kotlinx.coroutines.launch
@@ -145,6 +152,12 @@ fun ExtensionsScreen(
     onInspectM3u8VariantsJson: suspend (String) -> String,
     onInstallIframeMediaExt: () -> Unit,
     onInstallPrSocialExt: () -> Unit = {},
+    botSnapshot: AndoBotSnapshot = AndoBotSnapshot(),
+    notifPanelPinned: Boolean = false,
+    openAndoBotSignal: Boolean = false,
+    onConsumeOpenAndoBotSignal: () -> Unit = {},
+    onToggleAndoBotNotifMode: (Boolean) -> Unit = {},
+    onPinAndoBotWidget: () -> Unit = {},
     isInstallingChromeExt: Boolean,
     onInstallFromChromeWebStore: (String) -> Unit,
     onOpenChromeWebStoreBrowser: () -> Unit,
@@ -153,6 +166,26 @@ fun ExtensionsScreen(
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onToggleAndoBotNotifMode(true)
+        } else {
+            onShowMessage("Autorisez les notifications pour afficher le journal Ando BOT en notification.")
+        }
+    }
+
+    val requestEnableAndoBotNotif: (Boolean) -> Unit = { enable ->
+        if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            onToggleAndoBotNotifMode(enable)
+        }
+    }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var debugLevelFilter by remember { mutableStateOf("ALL") }
@@ -192,6 +225,17 @@ fun ExtensionsScreen(
     var popupExtension by remember { mutableStateOf<ExtensionEntity?>(null) }
     var showUserscriptEditor by remember { mutableStateOf(false) }
     var editingUserscript by remember { mutableStateOf<UserscriptEntity?>(null) }
+
+    LaunchedEffect(openAndoBotSignal, extensions) {
+        if (openAndoBotSignal) {
+            val andoExt = extensions.firstOrNull { it.id == BuiltinPrSocialExtensionSource.EXTENSION_ID }
+            if (andoExt != null) {
+                selectedTab = 0
+                popupExtension = andoExt
+                onConsumeOpenAndoBotSignal()
+            }
+        }
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
@@ -325,7 +369,7 @@ fun ExtensionsScreen(
                             ) {
                                 Icon(Icons.Filled.Extension, null, Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("pr.social Auto")
+                                Text("Ando BOT")
                             }
                         }
                     }
@@ -392,10 +436,26 @@ fun ExtensionsScreen(
                 items(extensions, key = { it.id }) { ext ->
                     ExtensionCard(
                         ext = ext,
+                        botSnapshot = botSnapshot,
+                        notifPanelPinned = notifPanelPinned,
                         onToggle = { onToggleExtension(ext, it) },
                         onInspect = { inspectedExtension = ext },
                         onOpenPopup = { popupExtension = ext },
                         onOpenSidePanel = { onOpenSidePanel(ext) },
+                        onToggleAndoBotNotifMode = requestEnableAndoBotNotif,
+                        onPinAndoBotWidget = onPinAndoBotWidget,
+                        onStartStopAndoBotHeadless = { start ->
+                            if (start) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                KestrelBotRuntime.startBot(context)
+                            } else {
+                                KestrelBotRuntime.stopBot(context)
+                            }
+                        },
                         onExportZip = {
                             exportTargetExt = ext
                             val cleanName = ext.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { ext.id }
@@ -877,10 +937,15 @@ fun ExtensionPermissionConsentDialog(
 @Composable
 private fun ExtensionCard(
     ext: ExtensionEntity,
+    botSnapshot: AndoBotSnapshot,
+    notifPanelPinned: Boolean,
     onToggle: (Boolean) -> Unit,
     onInspect: () -> Unit,
     onOpenPopup: () -> Unit,
     onOpenSidePanel: () -> Unit,
+    onToggleAndoBotNotifMode: (Boolean) -> Unit,
+    onPinAndoBotWidget: () -> Unit,
+    onStartStopAndoBotHeadless: (Boolean) -> Unit,
     onExportZip: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -890,6 +955,7 @@ private fun ExtensionCard(
     val contentScripts = remember(ext.contentScriptsJson) {
         ExtensionManifestParser.parseContentScripts(ext.contentScriptsJson)
     }
+    val isAndoBot = ext.id == BuiltinPrSocialExtensionSource.EXTENSION_ID
 
     Card(
         colors = CardDefaults.cardColors(
@@ -938,6 +1004,61 @@ private fun ExtensionCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            if (isAndoBot) {
+                val notifActive = botSnapshot.notifModeEnabled && (notifPanelPinned || botSnapshot.isRunning)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (botSnapshot.isRunning) {
+                                    "ACTIF • ${botSnapshot.done} validées • ${botSnapshot.skipped} prises • ${botSnapshot.bugs} bugs"
+                                } else {
+                                    "Mode Arrière-plan • ${botSnapshot.done} validées • ${botSnapshot.bugs} bugs"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (botSnapshot.isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = notifActive,
+                                onClick = { onToggleAndoBotNotifMode(!notifActive) },
+                                label = {
+                                    Text(if (notifActive) "Notif Logs + Panel : ON" else "Mode Notification")
+                                },
+                                modifier = Modifier.testTag("ando_bot_notif_mode_btn")
+                            )
+                            AssistChip(
+                                onClick = onPinAndoBotWidget,
+                                label = { Text("Widget écran") },
+                                modifier = Modifier.testTag("ando_bot_pin_widget_btn")
+                            )
+                            FilledTonalButton(
+                                onClick = { onStartStopAndoBotHeadless(!botSnapshot.isRunning) },
+                                modifier = Modifier.testTag("ando_bot_headless_toggle_btn")
+                            ) {
+                                Text(if (botSnapshot.isRunning) "■ Stopper" else "▶ Lancer sans ouvrir")
+                            }
+                        }
+                    }
+                }
             }
 
             if (permissions.isNotEmpty()) {
@@ -1249,7 +1370,7 @@ fun ExtensionPopupDialog(
                 onDownloadUrl = onDownloadUrl,
                 onDownloadMediaWithMode = onDownloadMediaWithMode,
                 onInspectM3u8VariantsJson = onInspectM3u8VariantsJson,
-                modifier = Modifier.fillMaxWidth().height(340.dp)
+                modifier = Modifier.fillMaxWidth().height(440.dp)
             )
         },
         confirmButton = {

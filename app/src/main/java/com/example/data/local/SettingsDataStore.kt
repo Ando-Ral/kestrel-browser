@@ -13,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.engine.SpeedDialCodec
 import com.example.engine.UserAgentPreset
 import com.example.ui.theme.AccentTheme
+import com.example.ui.theme.CornerStyle
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -147,7 +148,24 @@ data class BrowserSettings(
     val autoDismissCookieBanners: Boolean = true,
     val autoRedirectAmpToCanonical: Boolean = true,
     val autoCloseInactiveTabDays: Int = 0,
-    val autoArchiveInactiveTabs: Boolean = true
+    val autoArchiveInactiveTabs: Boolean = true,
+    val otaAutoSyncEnabled: Boolean = true,
+    val otaContentVersion: Int = 1,
+    val otaContentVersionName: String = "1.2",
+    val otaLastSyncAtMs: Long = 0L,
+    val otaLastSyncSummary: String = "",
+    val dynamicColorEnabled: Boolean = false,
+    val cornerStyle: CornerStyle = CornerStyle.STANDARD,
+    val dynamicSiteTintEnabled: Boolean = true,
+    val glassBarsEnabled: Boolean = true,
+    val wallpaperBlurDp: Int = 0,
+    val wallpaperDimAlpha: Float = 0.65f,
+    val wallpaperAccentColorArgb: Int = 0,
+    val autoPipOnVideoEnabled: Boolean = true,
+    val darkWebBypassHostsCsv: String = "",
+    val botMinBatteryPercent: Int = 15,
+    val botWifiOnly: Boolean = false,
+    val botHourlyLimit: Int = 0
 )
 
 class SettingsDataStore(context: Context) {
@@ -208,6 +226,23 @@ class SettingsDataStore(context: Context) {
         val AUTO_REDIRECT_AMP = booleanPreferencesKey("auto_redirect_amp")
         val AUTO_CLOSE_INACTIVE_TAB_DAYS = intPreferencesKey("auto_close_inactive_tab_days")
         val AUTO_ARCHIVE_INACTIVE_TABS = booleanPreferencesKey("auto_archive_inactive_tabs")
+        val OTA_AUTO_SYNC_ENABLED = booleanPreferencesKey("ota_auto_sync_enabled")
+        val OTA_CONTENT_VERSION = intPreferencesKey("ota_content_version")
+        val OTA_CONTENT_VERSION_NAME = stringPreferencesKey("ota_content_version_name")
+        val OTA_LAST_SYNC_AT_MS = longPreferencesKey("ota_last_sync_at_ms")
+        val OTA_LAST_SYNC_SUMMARY = stringPreferencesKey("ota_last_sync_summary")
+        val DYNAMIC_COLOR_ENABLED = booleanPreferencesKey("dynamic_color_enabled")
+        val CORNER_STYLE = stringPreferencesKey("corner_style")
+        val DYNAMIC_SITE_TINT = booleanPreferencesKey("dynamic_site_tint")
+        val GLASS_BARS_ENABLED = booleanPreferencesKey("glass_bars_enabled")
+        val WALLPAPER_BLUR_DP = intPreferencesKey("wallpaper_blur_dp")
+        val WALLPAPER_DIM_ALPHA = floatPreferencesKey("wallpaper_dim_alpha")
+        val WALLPAPER_ACCENT_ARGB = intPreferencesKey("wallpaper_accent_argb")
+        val AUTO_PIP_ON_VIDEO = booleanPreferencesKey("auto_pip_on_video")
+        val DARK_WEB_BYPASS_HOSTS = stringPreferencesKey("dark_web_bypass_hosts")
+        val BOT_MIN_BATTERY_PCT = intPreferencesKey("bot_min_battery_pct")
+        val BOT_WIFI_ONLY = booleanPreferencesKey("bot_wifi_only")
+        val BOT_HOURLY_LIMIT = intPreferencesKey("bot_hourly_limit")
     }
 
     val settingsFlow: Flow<BrowserSettings> = store.data.map { prefs ->
@@ -267,7 +302,24 @@ class SettingsDataStore(context: Context) {
             autoDismissCookieBanners = prefs[Keys.AUTO_DISMISS_COOKIE_BANNERS] ?: true,
             autoRedirectAmpToCanonical = prefs[Keys.AUTO_REDIRECT_AMP] ?: true,
             autoCloseInactiveTabDays = (prefs[Keys.AUTO_CLOSE_INACTIVE_TAB_DAYS] ?: 0).coerceAtLeast(0),
-            autoArchiveInactiveTabs = prefs[Keys.AUTO_ARCHIVE_INACTIVE_TABS] ?: true
+            autoArchiveInactiveTabs = prefs[Keys.AUTO_ARCHIVE_INACTIVE_TABS] ?: true,
+            otaAutoSyncEnabled = prefs[Keys.OTA_AUTO_SYNC_ENABLED] ?: true,
+            otaContentVersion = (prefs[Keys.OTA_CONTENT_VERSION] ?: 1).coerceAtLeast(1),
+            otaContentVersionName = prefs[Keys.OTA_CONTENT_VERSION_NAME] ?: "1.2",
+            otaLastSyncAtMs = prefs[Keys.OTA_LAST_SYNC_AT_MS] ?: 0L,
+            otaLastSyncSummary = prefs[Keys.OTA_LAST_SYNC_SUMMARY] ?: "",
+            dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR_ENABLED] ?: false,
+            cornerStyle = CornerStyle.fromId(prefs[Keys.CORNER_STYLE]),
+            dynamicSiteTintEnabled = prefs[Keys.DYNAMIC_SITE_TINT] ?: true,
+            glassBarsEnabled = prefs[Keys.GLASS_BARS_ENABLED] ?: true,
+            wallpaperBlurDp = (prefs[Keys.WALLPAPER_BLUR_DP] ?: 0).coerceIn(0, 24),
+            wallpaperDimAlpha = (prefs[Keys.WALLPAPER_DIM_ALPHA] ?: 0.65f).coerceIn(0.20f, 0.90f),
+            wallpaperAccentColorArgb = prefs[Keys.WALLPAPER_ACCENT_ARGB] ?: 0,
+            autoPipOnVideoEnabled = prefs[Keys.AUTO_PIP_ON_VIDEO] ?: true,
+            darkWebBypassHostsCsv = prefs[Keys.DARK_WEB_BYPASS_HOSTS] ?: "",
+            botMinBatteryPercent = (prefs[Keys.BOT_MIN_BATTERY_PCT] ?: 15).coerceIn(0, 50),
+            botWifiOnly = prefs[Keys.BOT_WIFI_ONLY] ?: false,
+            botHourlyLimit = (prefs[Keys.BOT_HOURLY_LIMIT] ?: 0).coerceAtLeast(0)
         )
     }
 
@@ -319,6 +371,27 @@ class SettingsDataStore(context: Context) {
     suspend fun setAutoRedirectAmpToCanonical(enabled: Boolean) { store.edit { it[Keys.AUTO_REDIRECT_AMP] = enabled } }
     suspend fun setAutoCloseInactiveTabDays(days: Int) { store.edit { it[Keys.AUTO_CLOSE_INACTIVE_TAB_DAYS] = days.coerceAtLeast(0) } }
     suspend fun setAutoArchiveInactiveTabs(archive: Boolean) { store.edit { it[Keys.AUTO_ARCHIVE_INACTIVE_TABS] = archive } }
+    suspend fun setOtaAutoSyncEnabled(enabled: Boolean) { store.edit { it[Keys.OTA_AUTO_SYNC_ENABLED] = enabled } }
+    suspend fun recordOtaSyncResult(version: Int, versionName: String, summary: String, syncedAtMs: Long = System.currentTimeMillis()) {
+        store.edit {
+            it[Keys.OTA_CONTENT_VERSION] = version.coerceAtLeast(1)
+            it[Keys.OTA_CONTENT_VERSION_NAME] = versionName.ifBlank { "1.2" }
+            it[Keys.OTA_LAST_SYNC_AT_MS] = syncedAtMs
+            it[Keys.OTA_LAST_SYNC_SUMMARY] = summary.take(240)
+        }
+    }
+    suspend fun setDynamicColorEnabled(enabled: Boolean) { store.edit { it[Keys.DYNAMIC_COLOR_ENABLED] = enabled } }
+    suspend fun setCornerStyle(style: CornerStyle) { store.edit { it[Keys.CORNER_STYLE] = style.id } }
+    suspend fun setDynamicSiteTintEnabled(enabled: Boolean) { store.edit { it[Keys.DYNAMIC_SITE_TINT] = enabled } }
+    suspend fun setGlassBarsEnabled(enabled: Boolean) { store.edit { it[Keys.GLASS_BARS_ENABLED] = enabled } }
+    suspend fun setWallpaperBlurDp(blurDp: Int) { store.edit { it[Keys.WALLPAPER_BLUR_DP] = blurDp.coerceIn(0, 24) } }
+    suspend fun setWallpaperDimAlpha(alpha: Float) { store.edit { it[Keys.WALLPAPER_DIM_ALPHA] = alpha.coerceIn(0.20f, 0.90f) } }
+    suspend fun setWallpaperAccentColorArgb(argb: Int) { store.edit { it[Keys.WALLPAPER_ACCENT_ARGB] = argb } }
+    suspend fun setAutoPipOnVideoEnabled(enabled: Boolean) { store.edit { it[Keys.AUTO_PIP_ON_VIDEO] = enabled } }
+    suspend fun setDarkWebBypassHostsCsv(csv: String) { store.edit { it[Keys.DARK_WEB_BYPASS_HOSTS] = csv } }
+    suspend fun setBotMinBatteryPercent(pct: Int) { store.edit { it[Keys.BOT_MIN_BATTERY_PCT] = pct.coerceIn(0, 50) } }
+    suspend fun setBotWifiOnly(wifiOnly: Boolean) { store.edit { it[Keys.BOT_WIFI_ONLY] = wifiOnly } }
+    suspend fun setBotHourlyLimit(limit: Int) { store.edit { it[Keys.BOT_HOURLY_LIMIT] = limit.coerceAtLeast(0) } }
 
     suspend fun incrementAdsBlocked(delta: Long = 1L, estimatedBytes: Long = 42_000L) {
         store.edit {

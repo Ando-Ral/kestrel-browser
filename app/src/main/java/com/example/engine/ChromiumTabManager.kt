@@ -70,6 +70,8 @@ class ChromiumTabManager(
     private val activeWebViews = ConcurrentHashMap<String, WebView>()
     private val tabMetadata = ConcurrentHashMap<String, BrowserTabState>()
     private val playingMediaTabs = ConcurrentHashMap.newKeySet<String>()
+    private val resumedWebViewIds = ConcurrentHashMap.newKeySet<String>()
+    private val lastAppliedSettingsSig = ConcurrentHashMap<String, String>()
     private val pendingInjections = ConcurrentHashMap<String, MutableList<Pair<String, (() -> Unit)?>>>()
     private val pendingNavigationTabs = ConcurrentHashMap<String, Boolean>()
     private val sitePermissionsMap = ConcurrentHashMap<String, SitePermissionEntity>()
@@ -96,6 +98,7 @@ class ChromiumTabManager(
         }
         val bypassedHosts = list.filter { !it.allowAdBlock }.map { it.host.lowercase() }.toSet()
         adBlockEngine.updateHostAdBlockBypass(bypassedHosts)
+        lastAppliedSettingsSig.clear()
     }
 
     fun updateDomainFirewallRules(rules: List<DomainFirewallRuleEntity>) {
@@ -144,13 +147,20 @@ class ChromiumTabManager(
         tabMetadata[tab.id] = tab
         extensionManager.getOrAssignNumericTabId(tab.id)
         activeWebViews[tab.id]?.let { existing ->
-            existing.onResume()
-            applySettingsToWebView(existing, tab, currentSettings)
+            if (resumedWebViewIds.add(tab.id)) {
+                existing.onResume()
+                existing.resumeTimers()
+            }
+            applySettingsIfChanged(existing, tab, currentSettings)
             return existing
         }
 
         val webView = createHardenedWebView(tab)
+        if (tab.isBackgroundWorkerTab) {
+            ensureHeadlessLayout(webView)
+        }
         activeWebViews[tab.id] = webView
+        resumedWebViewIds.add(tab.id)
         if (tab.savedWebState != null) {
             webView.restoreState(tab.savedWebState)
         } else if (tab.offlineHtmlOverride != null) {
@@ -168,6 +178,17 @@ class ChromiumTabManager(
         return webView
     }
 
+    fun ensureHeadlessLayout(webView: WebView) {
+        if (webView.parent == null && (webView.width <= 0 || webView.height <= 0)) {
+            runCatching {
+                val wSpec = View.MeasureSpec.makeMeasureSpec(412, View.MeasureSpec.EXACTLY)
+                val hSpec = View.MeasureSpec.makeMeasureSpec(892, View.MeasureSpec.EXACTLY)
+                webView.measure(wSpec, hSpec)
+                webView.layout(0, 0, 412, 892)
+            }
+        }
+    }
+
     fun loadUrlInTab(tabId: String, url: String) {
         val wv = activeWebViews[tabId] ?: return
         pendingNavigationTabs[tabId] = true
@@ -179,27 +200,30 @@ class ChromiumTabManager(
     fun onTabMetadataUpdated(tab: BrowserTabState) {
         tabMetadata[tab.id] = tab
         activeWebViews[tab.id]?.post {
-            applySettingsToWebView(activeWebViews[tab.id] ?: return@post, tab, currentSettings)
+            applySettingsIfChanged(activeWebViews[tab.id] ?: return@post, tab, currentSettings)
         }
     }
 
     fun onSettingsChanged(newSettings: BrowserSettings) {
         val oldForceDark = currentSettings.forceDarkWeb
+        val oldBypass = currentSettings.darkWebBypassHostsCsv
         val oldDataSaver = currentSettings.dataSaverNoImages
         val oldUa = currentSettings.userAgentPreset
         val oldCustomUa = currentSettings.customUserAgent
         val oldBgAudio = currentSettings.backgroundAudioEnabled
         currentSettings = newSettings
+        lastAppliedSettingsSig.clear()
 
         activeWebViews.forEach { (tabId, webView) ->
             webView.post {
                 val tab = tabMetadata[tabId] ?: BrowserTabState(id = tabId, isPrivate = tabId.startsWith("priv_"))
-                applySettingsToWebView(webView, tab, newSettings)
+                val pageHost = runCatching { Uri.parse(tab.url).host?.lowercase() }.getOrNull()
+                applySettingsIfChanged(webView, tab, newSettings)
                 if (oldBgAudio != newSettings.backgroundAudioEnabled) {
                     injectBackgroundMediaUnlocker(webView, newSettings.backgroundAudioEnabled)
                 }
-                if (oldForceDark != newSettings.forceDarkWeb) {
-                    applyForceDarkCssFallback(webView, newSettings.forceDarkWeb)
+                if (oldForceDark != newSettings.forceDarkWeb || oldBypass != newSettings.darkWebBypassHostsCsv) {
+                    applyForceDarkCssFallback(webView, isForceDarkEffectiveForHost(newSettings, pageHost))
                 }
                 if (oldDataSaver != newSettings.dataSaverNoImages ||
                     oldUa != newSettings.userAgentPreset ||
@@ -225,10 +249,14 @@ class ChromiumTabManager(
             val isKeepAliveMedia = currentSettings.backgroundAudioEnabled &&
                 (playingMediaTabs.contains(id) || id == serviceTabId || id == currentActiveId)
             if (id == currentActiveId || isBgWorker || isKeepAliveMedia || extKeepAlive) {
-                wv.onResume()
-                wv.resumeTimers()
+                if (resumedWebViewIds.add(id)) {
+                    wv.onResume()
+                    wv.resumeTimers()
+                }
             } else {
-                wv.onPause()
+                if (resumedWebViewIds.remove(id)) {
+                    wv.onPause()
+                }
             }
         }
 
@@ -251,10 +279,29 @@ class ChromiumTabManager(
         }
     }
 
+    fun applyExtensionKeepAliveToAllWebViews(enabled: Boolean) {
+        activeWebViews.forEach { (id, wv) ->
+            wv.post {
+                val keepUnlock = enabled ||
+                    currentSettings.backgroundAudioEnabled ||
+                    (tabMetadata[id]?.isBackgroundWorkerTab == true)
+                injectBackgroundMediaUnlocker(wv, keepUnlock)
+                if (enabled || id == activeTabId || tabMetadata[id]?.isBackgroundWorkerTab == true) {
+                    if (resumedWebViewIds.add(id)) {
+                        wv.onResume()
+                        wv.resumeTimers()
+                    }
+                }
+            }
+        }
+    }
+
     fun hibernateTab(tabId: String) {
         if (tabMetadata[tabId]?.isBackgroundWorkerTab == true) return
         if (currentSettings.backgroundAudioEnabled && playingMediaTabs.contains(tabId)) return
         val wv = activeWebViews.remove(tabId) ?: return
+        resumedWebViewIds.remove(tabId)
+        lastAppliedSettingsSig.remove(tabId)
         val bundle = Bundle()
         wv.saveState(bundle)
         wv.stopLoading()
@@ -271,6 +318,8 @@ class ChromiumTabManager(
         tabMetadata.remove(tabId)
         pendingNavigationTabs.remove(tabId)
         pendingInjections.remove(tabId)
+        resumedWebViewIds.remove(tabId)
+        lastAppliedSettingsSig.remove(tabId)
         extensionManager.unregisterNumericTabId(tabId)
         val wv = activeWebViews.remove(tabId) ?: return
         (wv as? KestrelWebView)?.markDestroyed()
@@ -293,6 +342,8 @@ class ChromiumTabManager(
                 wv.destroy()
             }
         }
+        resumedWebViewIds.clear()
+        lastAppliedSettingsSig.clear()
         pendingInjections.clear()
         pendingNavigationTabs.clear()
         tabMetadata.clear()
@@ -1276,7 +1327,7 @@ class ChromiumTabManager(
                 (currentSettings.backgroundAudioEnabled &&
                     (playingMediaTabs.contains(tab.id) || MediaPlaybackService.status.value.isActive || tab.id == activeTabId))
         }
-        applySettingsToWebView(webView, tab, currentSettings)
+        applySettingsIfChanged(webView, tab, currentSettings)
 
         webView.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
             if (isDoneCounting) {
@@ -1418,8 +1469,15 @@ class ChromiumTabManager(
                     runCatching { Thread.sleep(networkThrottleProfile.latencyMs) }
                 }
 
-                if (currentSettings.dataSaverNoImages && resourceType == "IMG") {
+                val isBgWorkerTab = tabMetadata[tab.id]?.isBackgroundWorkerTab ?: tab.isBackgroundWorkerTab
+                val acceptHeader = request.requestHeaders?.get("Accept") ?: request.requestHeaders?.get("accept") ?: ""
+                val isImageRequest = resourceType == "IMG" ||
+                    (!request.isForMainFrame && acceptHeader.trimStart().startsWith("image/", ignoreCase = true))
+                if ((currentSettings.dataSaverNoImages && resourceType == "IMG") || (isBgWorkerTab && isImageRequest)) {
                     onDataSaverBlockedImage()
+                    if (isBgWorkerTab) {
+                        return WebResourceResponse("image/png", "binary", ByteArrayInputStream(ByteArray(0)))
+                    }
                 }
 
                 // #17: Feed ALL media/manifest/subtitle/CDN streams from cross-origin iframes and main page (zero site restriction)
@@ -1508,7 +1566,8 @@ class ChromiumTabManager(
                         canGoBack = view?.canGoBack() ?: false,
                         canGoForward = view?.canGoForward() ?: false,
                         offlineHtmlOverride = null,
-                        discoveredRssFeedUrl = null
+                        discoveredRssFeedUrl = null,
+                        themeColorArgb = null
                     )
                 }
                 if (currentSettings.javaScriptEnabled && view != null) {
@@ -1556,7 +1615,7 @@ class ChromiumTabManager(
                     if (currentSettings.adBlockEnabled) {
                         injectCosmeticAdHide(view, host)
                     }
-                    if (currentSettings.forceDarkWeb) {
+                    if (isForceDarkEffectiveForHost(currentSettings, host)) {
                         applyForceDarkCssFallback(view, true)
                     }
                     if (latestTab.isMuted) {
@@ -1583,6 +1642,9 @@ class ChromiumTabManager(
                             }
                         }
                         probeRssFeedLink(view, tab.id, safeUrl)
+                        if (currentSettings.dynamicSiteTintEnabled && !latestTab.isPrivate) {
+                            probeThemeColorMeta(view, tab.id, safeUrl)
+                        }
                         drainPendingInjections(view, tab.id)
                         if (!latestTab.isPrivate && currentSettings.autoSavePasswords) {
                             injectCredentialObserver(view)
@@ -1596,10 +1658,26 @@ class ChromiumTabManager(
                 }
             }
 
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: android.webkit.WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    pendingNavigationTabs.remove(tab.id)
+                    onTabUpdated(tab.id) { it.copy(isLoading = false) }
+                    if (view != null) drainPendingInjections(view, tab.id)
+                }
+            }
+
             override fun onRenderProcessGone(
                 view: WebView?,
                 detail: RenderProcessGoneDetail?
             ): Boolean {
+                pendingNavigationTabs.remove(tab.id)
+                val stale = pendingInjections.remove(tab.id)
+                stale?.forEach { (_, onDone) -> onDone?.invoke() }
                 val removed = activeWebViews.remove(tab.id)
                 removed?.removeAllViews()
                 removed?.destroy()
@@ -1677,6 +1755,34 @@ class ChromiumTabManager(
         return webView
     }
 
+    private fun applySettingsIfChanged(
+        webView: WebView,
+        tab: BrowserTabState,
+        settings: BrowserSettings
+    ) {
+        val pageHost = runCatching { Uri.parse(tab.url).host?.lowercase() }.getOrNull().orEmpty()
+        val sitePerm = pageHost.takeIf { it.isNotBlank() }?.let { sitePermissionsMap[it] }
+        val isBgWorker = tabMetadata[tab.id]?.isBackgroundWorkerTab ?: tab.isBackgroundWorkerTab
+        val sig = buildString {
+            append(settings.javaScriptEnabled).append('|')
+            append(tab.isPrivate).append('|')
+            append(settings.blockPopupsEnabled).append('|')
+            append(tab.textZoomPercent).append('|')
+            append(settings.dataSaverNoImages).append('|')
+            append(isBgWorker).append('|')
+            append(tab.isDesktopMode).append('|')
+            append(settings.userAgentPreset.name).append('|')
+            append(settings.customUserAgent).append('|')
+            append(settings.offlineStrictMode).append('|')
+            append(isForceDarkEffectiveForHost(settings, pageHost)).append('|')
+            append(sitePerm?.allowJs).append('|')
+            append(sitePerm?.allowPopups)
+        }
+        if (lastAppliedSettingsSig[tab.id] == sig) return
+        lastAppliedSettingsSig[tab.id] = sig
+        applySettingsToWebView(webView, tab, settings)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun applySettingsToWebView(
         webView: WebView,
@@ -1705,8 +1811,10 @@ class ChromiumTabManager(
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = allowPopups
             textZoom = tab.textZoomPercent.coerceIn(50, 200)
-            loadsImagesAutomatically = !settings.dataSaverNoImages
-            blockNetworkImage = settings.dataSaverNoImages
+            val blockImages = settings.dataSaverNoImages ||
+                (tabMetadata[tab.id]?.isBackgroundWorkerTab ?: tab.isBackgroundWorkerTab)
+            loadsImagesAutomatically = !blockImages
+            blockNetworkImage = blockImages
 
             val uaOverride = when {
                 tab.isDesktopMode -> UserAgentPreset.DESKTOP_CHROME.userAgentString
@@ -1724,7 +1832,7 @@ class ChromiumTabManager(
                 safeBrowsingEnabled = true
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                isAlgorithmicDarkeningAllowed = settings.forceDarkWeb
+                isAlgorithmicDarkeningAllowed = isForceDarkEffectiveForHost(settings, pageHost)
             }
         }
         val cm = CookieManager.getInstance()
@@ -1840,8 +1948,16 @@ class ChromiumTabManager(
                 setTimeout(function() { window.__kestrelRecentlyHidden = false; }, 2500);
               }, true);
 
+              var reportPauseTimer = null;
+              var lastReportedPlaying = null;
               function reportState(playing) {
                 try {
+                  if (playing && reportPauseTimer) {
+                    clearTimeout(reportPauseTimer);
+                    reportPauseTimer = null;
+                  }
+                  if (lastReportedPlaying === playing) return;
+                  lastReportedPlaying = playing;
                   if (window.KestrelMediaBridge && window.KestrelMediaBridge.onMediaState) {
                     window.KestrelMediaBridge.onMediaState(
                       Boolean(playing),
@@ -1855,7 +1971,7 @@ class ChromiumTabManager(
               function anyMediaPlaying() {
                 var list = document.querySelectorAll('video, audio');
                 for (var i = 0; i < list.length; i++) {
-                  if (!list[i].paused && !list[i].ended && !list[i].muted) return true;
+                  if (!list[i].paused && !list[i].ended) return true;
                 }
                 return false;
               }
@@ -1867,13 +1983,46 @@ class ChromiumTabManager(
                 }
               }, true);
 
+              document.addEventListener('playing', function(ev) {
+                var t = ev && ev.target;
+                if (t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO')) {
+                  reportState(true);
+                }
+              }, true);
+
               document.addEventListener('pause', function(ev) {
-                setTimeout(function() { reportState(anyMediaPlaying()); }, 200);
+                if (reportPauseTimer) clearTimeout(reportPauseTimer);
+                reportPauseTimer = setTimeout(function() {
+                  reportPauseTimer = null;
+                  reportState(anyMediaPlaying());
+                }, 1100);
               }, true);
 
               document.addEventListener('ended', function() {
-                setTimeout(function() { reportState(anyMediaPlaying()); }, 200);
+                if (reportPauseTimer) clearTimeout(reportPauseTimer);
+                reportPauseTimer = setTimeout(function() {
+                  reportPauseTimer = null;
+                  reportState(anyMediaPlaying());
+                }, 400);
               }, true);
+
+              // Auto-dismiss YouTube "Video paused. Continue watching?" prompt when background keep-alive is on
+              if (/(^|\.)youtube\.com$/i.test(location.hostname || '')) {
+                setInterval(function() {
+                  if (!window.__kestrelBgMediaUnlock) return;
+                  try {
+                    var dialogs = document.querySelectorAll('ytm-confirm-dialog-renderer, tp-yt-paper-dialog, [role="dialog"]');
+                    for (var i = 0; i < dialogs.length; i++) {
+                      var dlg = dialogs[i];
+                      var txt = (dlg.textContent || '').toLowerCase();
+                      if (/continue watching|continuer à regarder|vidéo en pause|video paused/.test(txt)) {
+                        var btn = dlg.querySelector('button, [role="button"], tp-yt-paper-button');
+                        if (btn) btn.click();
+                      }
+                    }
+                  } catch(e) {}
+                }, 4000);
+              }
             })();
         """.trimIndent()
         webView.evaluateJavascript(js, null)
@@ -2193,6 +2342,58 @@ class ChromiumTabManager(
                 onTabUpdated(tabId) { it.copy(discoveredRssFeedUrl = feedUrl) }
             }
         }
+    }
+
+    private fun isForceDarkEffectiveForHost(settings: BrowserSettings, host: String?): Boolean {
+        if (!settings.forceDarkWeb) return false
+        val cleanHost = host?.trim()?.lowercase().orEmpty()
+        if (cleanHost.isBlank()) return true
+        val bypass = settings.darkWebBypassHostsCsv
+            .split(',')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+        return !bypass.any { b -> cleanHost == b || cleanHost.endsWith(".$b") }
+    }
+
+    private fun probeThemeColorMeta(webView: WebView, tabId: String, pageUrl: String) {
+        if (!pageUrl.startsWith("http://") && !pageUrl.startsWith("https://")) return
+        val js = """
+            (function(){
+              try {
+                var m = document.querySelector('meta[name="theme-color"]');
+                return m && m.content ? String(m.content).trim() : '';
+              } catch(e) { return ''; }
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js) { raw ->
+            val colorStr = unquoteJsResult(raw)?.trim().orEmpty()
+            val parsed = parseCssColorToArgb(colorStr)
+            onTabUpdated(tabId) { it.copy(themeColorArgb = parsed) }
+        }
+    }
+
+    private fun parseCssColorToArgb(raw: String): Int? {
+        if (raw.isBlank()) return null
+        val trimmed = raw.trim().lowercase()
+        if (trimmed.startsWith("#")) {
+            val expanded = if (trimmed.length == 4) {
+                val r = trimmed[1]
+                val g = trimmed[2]
+                val b = trimmed[3]
+                "#$r$r$g$g$b$b"
+            } else {
+                trimmed
+            }
+            return runCatching { android.graphics.Color.parseColor(expanded) }.getOrNull()
+        }
+        val rgbMatch = Regex("rgba?\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})").find(trimmed)
+        if (rgbMatch != null) {
+            val r = rgbMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 255) ?: return null
+            val g = rgbMatch.groupValues[2].toIntOrNull()?.coerceIn(0, 255) ?: return null
+            val b = rgbMatch.groupValues[3].toIntOrNull()?.coerceIn(0, 255) ?: return null
+            return android.graphics.Color.rgb(r, g, b)
+        }
+        return runCatching { android.graphics.Color.parseColor(trimmed) }.getOrNull()
     }
 
     private fun guessResourceType(url: String, isMainFrame: Boolean): String {

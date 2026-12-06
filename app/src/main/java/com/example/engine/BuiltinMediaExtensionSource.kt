@@ -800,6 +800,7 @@ object BuiltinMediaExtensionSource {
                   var map = window.__kestrelPendingCallbacksByExt && window.__kestrelPendingCallbacksByExt[targetExtId];
                   var entry = map && map[reqId];
                   if (!entry) return;
+                  if (entry.timer) { try { clearTimeout(entry.timer); } catch(_t) {} }
                   delete map[reqId];
                   var apiObj = window.__kestrelApiByExt && window.__kestrelApiByExt[targetExtId];
                   var parsed = null;
@@ -928,16 +929,22 @@ object BuiltinMediaExtensionSource {
               };
             }
 
-            const __nextReq = (cb, rejectOnError) => {
+            const __nextReq = (cb, rejectOnError, timeoutMs) => {
               window.__kestrelReqSeq = (window.__kestrelReqSeq || 0) + 1;
               const reqId = 'kr_' + __extId + '_' + window.__kestrelReqSeq + '_' + Date.now();
               let resFn, rejFn;
               const promise = new Promise((res, rej) => { resFn = res; rejFn = rej; });
+              const timer = setTimeout(() => {
+                if (window.__kestrelResolveRequest) {
+                  window.__kestrelResolveRequest(__extId, reqId, 'null', 'Request timeout');
+                }
+              }, Number(timeoutMs) || 35000);
               window.__kestrelPendingCallbacksByExt[__extId][reqId] = {
                 resolve: resFn,
                 reject: rejFn,
                 cb: typeof cb === 'function' ? cb : null,
-                rejectOnError: !!rejectOnError
+                rejectOnError: !!rejectOnError,
+                timer: timer
               };
               return { reqId, promise };
             };

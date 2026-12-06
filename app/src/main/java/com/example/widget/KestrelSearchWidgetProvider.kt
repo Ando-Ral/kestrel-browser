@@ -65,5 +65,6 @@ class KestrelSearchWidgetProvider : AppWidgetProvider() {
         const val ACTION_VOICE = "voice"
         const val ACTION_PRIVATE = "private"
         const val ACTION_BOOKMARKS = "bookmarks"
+        const val ACTION_OPEN_ANDO_BOT = "open_ando_bot"
     }
 }

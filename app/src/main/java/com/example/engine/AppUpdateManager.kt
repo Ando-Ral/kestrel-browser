@@ -4,7 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.example.BuildConfig
+import com.example.data.local.AdBlockRuleEntity
+import com.example.data.local.BrowserDao
+import com.example.data.local.SettingsDataStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -29,9 +33,50 @@ sealed interface AppUpdateCheckState {
     data class Error(val message: String) : AppUpdateCheckState
 }
 
+sealed interface OtaSyncState {
+    data object Idle : OtaSyncState
+    data object Syncing : OtaSyncState
+    data class Updated(
+        val versionName: String,
+        val contentVersion: Int,
+        val updatedItemsCount: Int,
+        val summary: String,
+        val changelog: String = ""
+    ) : OtaSyncState
+    data class AlreadyUpToDate(
+        val versionName: String,
+        val contentVersion: Int,
+        val summary: String,
+        val checkedAtMs: Long
+    ) : OtaSyncState
+    data class Error(val message: String) : OtaSyncState
+}
+
+data class OtaPreviewManifest(
+    val versionName: String,
+    val contentVersion: Int,
+    val currentContentVersion: Int,
+    val changelog: String,
+    val extensionNames: List<String>,
+    val extensionFiles: List<String>,
+    val adBlockRuleCount: Int,
+    val speedDialTitles: List<String>,
+    val willRefreshEasyList: Boolean,
+    val sourceUrl: String
+)
+
+sealed interface OtaPreviewState {
+    data object Idle : OtaPreviewState
+    data object Loading : OtaPreviewState
+    data class Ready(val manifest: OtaPreviewManifest) : OtaPreviewState
+    data class NoManifest(val sourceUrl: String) : OtaPreviewState
+    data class Error(val message: String) : OtaPreviewState
+}
+
 /**
- * Checks for Kestrel application updates against a GitHub Releases API/URL or custom Kestrel JSON manifest
- * and routes directly to the APK asset / release page or store via Intent.ACTION_VIEW.
+ * Checks for Kestrel application updates and provides an in-app OTA content updater
+ * that installs web extension files, AdBlock lists/rules, and Start Page elements directly
+ * inside the app without downloading an APK (Play-Policy compliant: no DCL / executable binaries).
  */
 class AppUpdateManager(private val context: Context) {
 
@@ -85,6 +130,335 @@ class AppUpdateManager(private val context: Context) {
                 e.localizedMessage ?: "Impossible de contacter le serveur de mises à jour."
             )
         }
+    }
+
+    private fun fetchOtaManifestJson(manifestUrl: String): Pair<JSONObject?, String?> {
+        val candidates = resolveOtaManifestCandidates(manifestUrl)
+        for (candidateUrl in candidates) {
+            val text = fetchSafeText(candidateUrl, maxBytes = 1024 * 1024) ?: continue
+            val obj = runCatching { JSONObject(text) }.getOrNull() ?: continue
+            val isOtaManifest = obj.has("contentVersion") ||
+                obj.has("extensions") ||
+                obj.has("adBlockRules") ||
+                obj.has("speedDialAdditions") ||
+                obj.has("refreshAdBlock")
+            if (isOtaManifest) {
+                return obj to candidateUrl
+            }
+            val assets = obj.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name").lowercase()
+                    val dlUrl = asset.optString("browser_download_url").trim()
+                    if (name == "kestrel-ota.json" && dlUrl.startsWith("https://")) {
+                        val assetText = fetchSafeText(dlUrl, maxBytes = 1024 * 1024)
+                        val assetObj = assetText?.let { runCatching { JSONObject(it) }.getOrNull() }
+                        if (assetObj != null) {
+                            return assetObj to dlUrl
+                        }
+                    }
+                }
+            }
+        }
+        return null to candidates.firstOrNull()
+    }
+
+    suspend fun previewInternalOta(
+        manifestUrl: String,
+        currentContentVersion: Int,
+        currentVersionName: String
+    ): OtaPreviewState = withContext(Dispatchers.IO) {
+        try {
+            val (fetchedManifest, matchedUrl) = fetchOtaManifestJson(manifestUrl)
+            if (fetchedManifest == null) {
+                return@withContext OtaPreviewState.NoManifest(
+                    sourceUrl = matchedUrl ?: manifestUrl
+                )
+            }
+            val remoteVer = fetchedManifest.optInt("contentVersion", currentContentVersion)
+            val remoteVerName = fetchedManifest.optString("contentVersionName", "")
+                .ifBlank { fetchedManifest.optString("versionName", currentVersionName.ifBlank { BuildConfig.VERSION_NAME }) }
+            val changelog = fetchedManifest.optString("changelog", "")
+            val extNames = mutableListOf<String>()
+            val extFiles = mutableListOf<String>()
+            val extArr = fetchedManifest.optJSONArray("extensions")
+            if (extArr != null) {
+                for (i in 0 until extArr.length()) {
+                    val extObj = extArr.optJSONObject(i) ?: continue
+                    val id = extObj.optString("id").trim()
+                    val label = extObj.optString("name").trim().ifBlank { id }
+                    if (label.isNotBlank()) extNames.add(label)
+                    extObj.optJSONObject("files")?.keys()?.forEach { p ->
+                        if (isAllowedOtaWebPath(p)) extFiles.add("$label: $p")
+                    }
+                    extObj.optJSONObject("filesUrl")?.keys()?.forEach { p ->
+                        if (isAllowedOtaWebPath(p)) extFiles.add("$label: $p")
+                    }
+                }
+            }
+            val ruleArr = fetchedManifest.optJSONArray("adBlockRules")
+            val sdArr = fetchedManifest.optJSONArray("speedDialAdditions")
+            val sdTitles = buildList {
+                if (sdArr != null) {
+                    for (i in 0 until sdArr.length()) {
+                        val sObj = sdArr.optJSONObject(i) ?: continue
+                        val t = sObj.optString("title").trim().ifBlank { sObj.optString("url").trim() }
+                        if (t.isNotBlank()) add(t)
+                    }
+                }
+            }
+            OtaPreviewState.Ready(
+                OtaPreviewManifest(
+                    versionName = remoteVerName,
+                    contentVersion = remoteVer,
+                    currentContentVersion = currentContentVersion,
+                    changelog = changelog,
+                    extensionNames = extNames,
+                    extensionFiles = extFiles,
+                    adBlockRuleCount = ruleArr?.length() ?: 0,
+                    speedDialTitles = sdTitles,
+                    willRefreshEasyList = fetchedManifest.optBoolean("refreshAdBlock", false),
+                    sourceUrl = matchedUrl ?: manifestUrl
+                )
+            )
+        } catch (e: Exception) {
+            OtaPreviewState.Error(e.localizedMessage ?: "Erreur lors de l'analyse du manifeste OTA.")
+        }
+    }
+
+    /**
+     * Fetches and installs in-app OTA content updates (extensions .js/.html/.css/.json,
+     * AdBlock rules/EasyList, Speed Dial items, and config) without downloading or launching any APK.
+     */
+    suspend fun syncInternalElementsOta(
+        manifestUrl: String,
+        currentContentVersion: Int,
+        currentVersionName: String,
+        forceSyncFiltersAndAssets: Boolean,
+        adBlockEngine: AdBlockEngine,
+        extensionManager: ExtensionManager,
+        dao: BrowserDao,
+        settingsStore: SettingsDataStore
+    ): OtaSyncState = withContext(Dispatchers.IO) {
+        try {
+            val (fetchedManifest, _) = fetchOtaManifestJson(manifestUrl)
+
+            var updatedItems = 0
+            val parts = mutableListOf<String>()
+            var targetVersion = currentContentVersion.coerceAtLeast(1)
+            var targetVersionName = currentVersionName.ifBlank { BuildConfig.VERSION_NAME }
+            var changelog = ""
+            var shouldRefreshEasyList = forceSyncFiltersAndAssets
+
+            if (fetchedManifest != null) {
+                val remoteVer = fetchedManifest.optInt("contentVersion", currentContentVersion)
+                val remoteVerName = fetchedManifest.optString("contentVersionName", "")
+                    .ifBlank { fetchedManifest.optString("versionName", targetVersionName) }
+                changelog = fetchedManifest.optString("changelog", "")
+                val hasNewerContent = remoteVer > currentContentVersion
+                if (fetchedManifest.optBoolean("refreshAdBlock", false)) {
+                    shouldRefreshEasyList = true
+                }
+
+                if (hasNewerContent || forceSyncFiltersAndAssets) {
+                    targetVersion = maxOf(currentContentVersion, remoteVer)
+                    targetVersionName = remoteVerName
+
+                    // 1. Apply safe text/web files for extensions (e.g. Ando BOT, Capture Vidéo, custom modules)
+                    val extArr = fetchedManifest.optJSONArray("extensions")
+                    if (extArr != null) {
+                        for (i in 0 until extArr.length()) {
+                            val extObj = extArr.optJSONObject(i) ?: continue
+                            val extId = extObj.optString("id").trim()
+                            if (extId.isBlank()) continue
+                            val enabledDefault = extObj.optBoolean("enabled", true)
+                            val inlineManifest = extObj.optString("manifestJson").takeIf { it.isNotBlank() }
+                            val fileMap = linkedMapOf<String, String>()
+
+                            val inlineFiles = extObj.optJSONObject("files")
+                            if (inlineFiles != null) {
+                                val keys = inlineFiles.keys()
+                                while (keys.hasNext()) {
+                                    val path = keys.next()
+                                    if (isAllowedOtaWebPath(path)) {
+                                        fileMap[path] = inlineFiles.optString(path)
+                                    }
+                                }
+                            }
+
+                            val urlFiles = extObj.optJSONObject("filesUrl")
+                            if (urlFiles != null) {
+                                val keys = urlFiles.keys()
+                                while (keys.hasNext()) {
+                                    val path = keys.next()
+                                    val fileUrl = urlFiles.optString(path).trim()
+                                    if (isAllowedOtaWebPath(path) &&
+                                        (fileUrl.startsWith("https://") || fileUrl.startsWith("http://"))
+                                    ) {
+                                        val body = fetchSafeText(fileUrl, maxBytes = 512 * 1024)
+                                        if (body != null) {
+                                            fileMap[path] = body
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (fileMap.isNotEmpty() || inlineManifest != null) {
+                                val applied = extensionManager.applyOtaExtensionFiles(
+                                    extId = extId,
+                                    manifestJson = inlineManifest,
+                                    files = fileMap,
+                                    enabledByDefault = enabledDefault
+                                )
+                                if (applied.isSuccess) {
+                                    updatedItems++
+                                }
+                            }
+                        }
+                        if (updatedItems > 0) {
+                            parts.add("$updatedItems module(s)/extension(s)")
+                        }
+                    }
+
+                    // 2. Apply incremental AdBlock rules
+                    val ruleArr = fetchedManifest.optJSONArray("adBlockRules")
+                    if (ruleArr != null && ruleArr.length() > 0) {
+                        val existingPatterns = dao.getAllAdBlockRules().map { it.pattern.lowercase() }.toHashSet()
+                        var addedRules = 0
+                        for (i in 0 until ruleArr.length()) {
+                            val rObj = ruleArr.optJSONObject(i) ?: continue
+                            val pattern = rObj.optString("pattern").trim()
+                            if (pattern.isBlank() || pattern.lowercase() in existingPatterns) continue
+                            dao.insertAdBlockRule(
+                                AdBlockRuleEntity(
+                                    pattern = pattern,
+                                    isAllowlist = rObj.optBoolean("isAllowlist", false),
+                                    enabled = rObj.optBoolean("enabled", true)
+                                )
+                            )
+                            existingPatterns.add(pattern.lowercase())
+                            addedRules++
+                        }
+                        if (addedRules > 0) {
+                            updatedItems += addedRules
+                            parts.add("$addedRules règle(s) AdBlock")
+                        }
+                    }
+
+                    // 3. Merge Speed Dial shortcuts cleanly
+                    val sdArr = fetchedManifest.optJSONArray("speedDialAdditions")
+                    if (sdArr != null && sdArr.length() > 0) {
+                        val currentSettings = settingsStore.settingsFlow.first()
+                        val existingList = SpeedDialCodec.decode(currentSettings.speedDialJson).toMutableList()
+                        val existingIds = existingList.map { it.id }.toHashSet()
+                        var addedDial = 0
+                        for (i in 0 until sdArr.length()) {
+                            val sObj = sdArr.optJSONObject(i) ?: continue
+                            val id = sObj.optString("id").trim()
+                            val title = sObj.optString("title").trim()
+                            val url = sObj.optString("url").trim()
+                            if (id.isNotBlank() && (url.startsWith("https://") || url.startsWith("http://")) && id !in existingIds) {
+                                existingList.add(SpeedDialShortcut(id = id, title = title.ifBlank { url }, url = url))
+                                existingIds.add(id)
+                                addedDial++
+                            }
+                        }
+                        if (addedDial > 0) {
+                            settingsStore.setSpeedDialJson(SpeedDialCodec.encode(existingList))
+                            updatedItems += addedDial
+                            parts.add("$addedDial raccourci(s)")
+                        }
+                    }
+                }
+            }
+
+            // 4. Refresh remote EasyList / EasyPrivacy filter lists if requested or stale (>24h)
+            val now = System.currentTimeMillis()
+            val filterAgeMs = now - adBlockEngine.lastFilterUpdateTimestamp
+            val staleFilters = adBlockEngine.lastFilterUpdateTimestamp == 0L || filterAgeMs > 24 * 60 * 60 * 1000L
+            if (shouldRefreshEasyList || staleFilters) {
+                val filterRes = adBlockEngine.refreshRemoteFilterLists(context)
+                if (filterRes.isSuccess) {
+                    val count = filterRes.getOrDefault(0)
+                    if (forceSyncFiltersAndAssets || fetchedManifest != null) {
+                        updatedItems++
+                        parts.add("filtres AdBlock ($count)")
+                    }
+                }
+            }
+
+            // 5. Ensure extension DNR rules, workers, and Ando BOT runtime snapshot are live & up-to-date
+            extensionManager.syncDnrRulesForAllEnabledExtensions()
+            withContext(Dispatchers.Main) {
+                extensionManager.syncBackgroundWorkers()
+            }
+            KestrelBotRuntime.refreshSnapshotFromStorage(context, extensionManager)
+
+            val summaryText = if (parts.isNotEmpty()) {
+                "Mis à jour dans l'app : ${parts.joinToString(", ")}"
+            } else {
+                "Fichiers internes, extensions et filtres à jour (contenu v$targetVersionName)"
+            }
+            settingsStore.recordOtaSyncResult(
+                version = targetVersion,
+                versionName = targetVersionName,
+                summary = summaryText,
+                syncedAtMs = now
+            )
+
+            if (updatedItems > 0) {
+                OtaSyncState.Updated(
+                    versionName = targetVersionName,
+                    contentVersion = targetVersion,
+                    updatedItemsCount = updatedItems,
+                    summary = summaryText,
+                    changelog = changelog
+                )
+            } else {
+                OtaSyncState.AlreadyUpToDate(
+                    versionName = targetVersionName,
+                    contentVersion = targetVersion,
+                    summary = summaryText,
+                    checkedAtMs = now
+                )
+            }
+        } catch (e: Exception) {
+            OtaSyncState.Error(e.localizedMessage ?: "Échec de la mise à jour interne.")
+        }
+    }
+
+    private fun fetchSafeText(urlStr: String, maxBytes: Int): String? {
+        return runCatching {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
+                readTimeout = 12000
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+                setRequestProperty("User-Agent", "KestrelBrowser/${BuildConfig.VERSION_NAME} (Android)")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val len = conn.contentLength
+                if (len > maxBytes) return@runCatching null
+                val bytes = conn.inputStream.use { input ->
+                    val buffer = ByteArray(8192)
+                    val out = java.io.ByteArrayOutputStream()
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) return@runCatching null
+                        out.write(buffer, 0, read)
+                    }
+                    out.toString(Charsets.UTF_8.name())
+                }
+                bytes
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     private fun parseManifestJson(json: JSONObject, sourceUrl: String): AppUpdateMetadata {
@@ -163,6 +537,47 @@ class AppUpdateManager(private val context: Context) {
     }
 
     companion object {
+        private val allowedOtaWebExtensions = setOf("html", "htm", "css", "js", "mjs", "json", "md", "txt", "svg")
+        private val blockedBinaryExtensions = setOf("apk", "dex", "jar", "so", "elf", "exe", "sh", "bat", "bin", "dylib", "dll")
+
+        fun isAllowedOtaWebPath(relativePath: String): Boolean {
+            val p = relativePath.trim()
+            if (p.isBlank() || p.startsWith("/") || p.contains("..")) return false
+            val ext = p.substringAfterLast('.', "").lowercase()
+            return ext !in blockedBinaryExtensions && ext in allowedOtaWebExtensions
+        }
+
+        fun resolveOtaManifestCandidates(raw: String): List<String> {
+            val trimmed = raw.trim()
+            val list = linkedSetOf<String>()
+            if (trimmed.isBlank()) return emptyList()
+
+            val apiMatch = Regex("^https?://api\\.github\\.com/repos/([^/]+)/([^/]+)/releases(?:/latest)?/?$", RegexOption.IGNORE_CASE)
+                .find(trimmed)
+            val ghMatch = Regex("^https?://github\\.com/([^/]+)/([^/#?]+?)(?:\\.git)?(?:/releases(?:/latest)?)?/?$", RegexOption.IGNORE_CASE)
+                .find(trimmed)
+
+            val ownerRepo = when {
+                apiMatch != null -> apiMatch.groupValues[1] to apiMatch.groupValues[2]
+                ghMatch != null -> ghMatch.groupValues[1] to ghMatch.groupValues[2]
+                else -> null
+            }
+
+            if (ownerRepo != null) {
+                val (owner, repo) = ownerRepo
+                list.add("https://raw.githubusercontent.com/$owner/$repo/main/kestrel-ota.json")
+                list.add("https://raw.githubusercontent.com/$owner/$repo/master/kestrel-ota.json")
+                list.add("https://api.github.com/repos/$owner/$repo/releases/latest")
+            } else {
+                list.add(trimmed)
+                if (!trimmed.endsWith(".json", ignoreCase = true)) {
+                    val base = trimmed.trimEnd('/')
+                    list.add("$base/kestrel-ota.json")
+                }
+            }
+            return list.toList()
+        }
+
         fun normalizeManifestUrl(raw: String): String {
             val trimmed = raw.trim()
             val ghMatch = Regex("^https?://github\\.com/([^/]+)/([^/#?]+?)(?:\\.git)?(?:/releases(?:/latest)?)?/?$", RegexOption.IGNORE_CASE)

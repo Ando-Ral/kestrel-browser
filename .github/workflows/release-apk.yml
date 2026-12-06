@@ -33,6 +33,8 @@ jobs:
       - name: Prepare signing keystore and environment
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "Decoding DEBUG_KEYSTORE_BASE64 secret"
@@ -54,6 +56,19 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          echo "Public signing certificate fingerprints (a ajouter dans Firebase Console pour Google Sign-In):"
+          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA1:|SHA256:" || true
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON secret"
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret"
+            if printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | grep -q '"project_info"'; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" > app/google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > app/google-services.json
+            fi
           fi
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env

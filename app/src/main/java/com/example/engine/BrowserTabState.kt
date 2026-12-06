@@ -43,7 +43,8 @@ data class BrowserTabState(
     val groupId: String? = null,
     val groupName: String? = null,
     val groupColor: TabGroupColor? = null,
-    val discoveredRssFeedUrl: String? = null
+    val discoveredRssFeedUrl: String? = null,
+    val themeColorArgb: Int? = null
 )
 
 data class SystemResourceSnapshot(

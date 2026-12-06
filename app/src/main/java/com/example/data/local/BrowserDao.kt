@@ -51,6 +51,9 @@ interface BrowserDao {
     @Query("SELECT * FROM extensions WHERE enabled = 1")
     suspend fun getEnabledExtensions(): List<ExtensionEntity>
 
+    @Query("SELECT * FROM extensions WHERE id = :id LIMIT 1")
+    suspend fun getExtensionById(id: String): ExtensionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertExtension(extension: ExtensionEntity)
 

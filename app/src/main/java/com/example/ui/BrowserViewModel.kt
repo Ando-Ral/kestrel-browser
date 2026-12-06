@@ -51,9 +51,12 @@ import com.example.data.sync.PreferencesSyncPayload
 import com.example.data.sync.SharedTabPayload
 import com.example.data.sync.VaultMeta
 import com.example.engine.AdBlockEngine
+import com.example.engine.AndoBotSnapshot
 import com.example.engine.AppUpdateCheckState
 import com.example.engine.AppUpdateManager
 import com.example.engine.AppUpdateMetadata
+import com.example.engine.OtaPreviewState
+import com.example.engine.OtaSyncState
 import com.example.engine.BrowserTabState
 import com.example.engine.ChromiumAdvancedTools
 import com.example.engine.ChromiumTabManager
@@ -70,6 +73,7 @@ import com.example.engine.ExtensionFileEntry
 import com.example.engine.ExtensionImportResult
 import com.example.engine.ExtensionManager
 import com.example.engine.ExtensionRuntimeHost
+import com.example.engine.KestrelBotRuntime
 import com.example.engine.TabGroupColor
 import com.example.engine.TabSessionCodec
 import com.example.engine.TabSnapshotInfo
@@ -100,7 +104,9 @@ import com.example.engine.UserAgentPreset
 import com.example.engine.UserscriptCodec
 import com.example.engine.WebVitalsReport
 import com.example.engine.KestrelDownloadEngine
+import com.example.widget.AndoBotWidgetProvider
 import com.example.ui.theme.AccentTheme
+import com.example.ui.theme.CornerStyle
 import com.example.ui.theme.ThemeMode
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -302,9 +308,15 @@ class BrowserViewModel(
     private val _remoteAdBlockRuleCount = MutableStateFlow(0)
     val remoteAdBlockRuleCount: StateFlow<Int> = _remoteAdBlockRuleCount.asStateFlow()
 
-    // App Update Checker (#Update System)
+    // App Update Checker (#Update System) & In-App OTA Content Updater
     private val _updateCheckState = MutableStateFlow<AppUpdateCheckState>(AppUpdateCheckState.Idle)
     val updateCheckState: StateFlow<AppUpdateCheckState> = _updateCheckState.asStateFlow()
+
+    private val _otaSyncState = MutableStateFlow<OtaSyncState>(OtaSyncState.Idle)
+    val otaSyncState: StateFlow<OtaSyncState> = _otaSyncState.asStateFlow()
+    private val _otaPreviewState = MutableStateFlow<OtaPreviewState>(OtaPreviewState.Idle)
+    val otaPreviewState: StateFlow<OtaPreviewState> = _otaPreviewState.asStateFlow()
+    private var attemptedStartupOtaSync = false
 
     private val _showUpdateDialog = MutableStateFlow(false)
     val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
@@ -455,10 +467,16 @@ class BrowserViewModel(
     private var attemptedDefaultExtSeed = false
     private var attemptedDefaultExtUpgrade = false
     private var attemptedPrSocialExtSeed = false
+    private var runtimeHostInstance: ExtensionRuntimeHost? = null
+
+    val botSnapshot: StateFlow<AndoBotSnapshot> = KestrelBotRuntime.botSnapshot
+    val notifPanelPinned: StateFlow<Boolean> = KestrelBotRuntime.notifPanelPinned
+
+    private val _pendingOpenAndoBotPopup = MutableStateFlow(false)
+    val pendingOpenAndoBotPopup: StateFlow<Boolean> = _pendingOpenAndoBotPopup.asStateFlow()
 
     init {
-        extensionManager.setRuntimeHost(
-            object : ExtensionRuntimeHost {
+        val uiHost = object : ExtensionRuntimeHost {
                 private fun BrowserTabState.toSnapshot(): TabSnapshotInfo = TabSnapshotInfo(
                     stringId = id,
                     numericId = extensionManager.getOrAssignNumericTabId(id),
@@ -577,15 +595,15 @@ class BrowserViewModel(
                         enabled,
                         label.ifBlank { "Extension active écran éteint" }
                     )
-                    if (enabled) {
-                        viewModelScope.launch(Dispatchers.Main.immediate) {
-                            tabManager.enforceMemoryBudget(_tabs.value, _activeTabId.value)
-                        }
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        tabManager.applyExtensionKeepAliveToAllWebViews(enabled)
+                        tabManager.enforceMemoryBudget(_tabs.value, _activeTabId.value)
                     }
                     return true
                 }
             }
-        )
+        runtimeHostInstance = uiHost
+        KestrelBotRuntime.attachUiHost(appContext, uiHost)
 
         viewModelScope.launch(Dispatchers.IO) {
             adBlockEngine.loadCachedRemoteFilterLists(appContext)
@@ -624,21 +642,37 @@ class BrowserViewModel(
                         extensionManager.syncBackgroundWorkers()
                     }
                 }
+                if (s.otaAutoSyncEnabled && !attemptedStartupOtaSync) {
+                    attemptedStartupOtaSync = true
+                    launch {
+                        syncInternalOtaNow(
+                            manifestUrl = s.updateManifestUrl,
+                            forceFilters = false,
+                            silent = true
+                        )
+                    }
+                }
             }
         }
         viewModelScope.launch {
             extensions.collectLatest { list ->
                 val builtIn = list.firstOrNull { it.id == "kestrel_media_iframe_dl" }
-                if (builtIn != null && builtIn.version != com.example.engine.BuiltinMediaExtensionSource.VERSION && !attemptedDefaultExtUpgrade) {
+                if (builtIn != null &&
+                    AppUpdateManager.compareSemver(com.example.engine.BuiltinMediaExtensionSource.VERSION, builtIn.version) > 0 &&
+                    !attemptedDefaultExtUpgrade
+                ) {
                     attemptedDefaultExtUpgrade = true
                     extensionManager.installDefaultIframeMediaExtension()
                 }
                 val prSocial = list.firstOrNull { it.id == com.example.engine.BuiltinPrSocialExtensionSource.EXTENSION_ID }
-                if (prSocial != null && prSocial.version != com.example.engine.BuiltinPrSocialExtensionSource.VERSION) {
+                if (prSocial != null &&
+                    AppUpdateManager.compareSemver(com.example.engine.BuiltinPrSocialExtensionSource.VERSION, prSocial.version) > 0
+                ) {
                     extensionManager.installBuiltinPrSocialExtension()
                 }
                 extensionManager.syncDnrRulesForAllEnabledExtensions()
                 extensionManager.syncBackgroundWorkers()
+                KestrelBotRuntime.refreshSnapshotFromStorage(appContext, extensionManager)
             }
         }
         viewModelScope.launch {
@@ -2641,6 +2675,7 @@ class BrowserViewModel(
             when (val res = extensionManager.installBuiltinPrSocialExtension()) {
                 is ExtensionImportResult.Success -> {
                     extensionManager.syncBackgroundWorkers()
+                    KestrelBotRuntime.refreshSnapshotFromStorage(appContext, extensionManager)
                     if (openPanelImmediately) {
                         openExtensionSidePanel(res.extension)
                         _statusBanner.value = "Extension « ${res.extension.name} » prête."
@@ -2650,6 +2685,40 @@ class BrowserViewModel(
                 }
                 is ExtensionImportResult.Error -> _statusBanner.value = res.message
             }
+        }
+    }
+
+    fun openAndoBotFromExternal() {
+        viewModelScope.launch {
+            val res = extensionManager.installBuiltinPrSocialExtension()
+            if (res is ExtensionImportResult.Success) {
+                extensionManager.syncBackgroundWorkers()
+                KestrelBotRuntime.refreshSnapshotFromStorage(appContext, extensionManager)
+            }
+            _currentDestination.value = BrowserDestination.EXTENSIONS
+            _pendingOpenAndoBotPopup.value = true
+        }
+    }
+
+    fun consumeOpenAndoBotPopup() {
+        _pendingOpenAndoBotPopup.value = false
+    }
+
+    fun setAndoBotNotifMode(enabled: Boolean) {
+        KestrelBotRuntime.setNotifModeEnabled(appContext, enabled)
+        _statusBanner.value = if (enabled) {
+            "Mode notification Ando BOT activé (logs + panel intégré)."
+        } else {
+            "Mode notification Ando BOT masqué."
+        }
+    }
+
+    fun pinAndoBotWidget() {
+        val supported = AndoBotWidgetProvider.requestPinWidget(appContext)
+        _statusBanner.value = if (supported) {
+            "Confirmation d’ajout du Widget Ando BOT envoyée."
+        } else {
+            "Ajoutez le widget « Ando BOT • Logs & Panel » depuis l’écran d’accueil."
         }
     }
 
@@ -2806,6 +2875,13 @@ class BrowserViewModel(
 
     fun openAppUpdateDialog(autoCheckIfIdle: Boolean = true) {
         _showUpdateDialog.value = true
+        if (autoCheckIfIdle && _otaSyncState.value is OtaSyncState.Idle) {
+            syncInternalOtaNow(
+                manifestUrl = settings.value.updateManifestUrl,
+                forceFilters = false,
+                silent = true
+            )
+        }
         if (autoCheckIfIdle && _updateCheckState.value is AppUpdateCheckState.Idle) {
             checkForAppUpdates(settings.value.updateManifestUrl)
         }
@@ -2813,11 +2889,67 @@ class BrowserViewModel(
 
     fun closeAppUpdateDialog() {
         _showUpdateDialog.value = false
+        _otaPreviewState.value = OtaPreviewState.Idle
+    }
+
+    fun previewInternalOtaNow(manifestUrl: String = settings.value.updateManifestUrl) {
+        viewModelScope.launch {
+            val currentSettings = settings.value
+            _otaPreviewState.value = OtaPreviewState.Loading
+            _otaPreviewState.value = appUpdateManager.previewInternalOta(
+                manifestUrl = manifestUrl,
+                currentContentVersion = currentSettings.otaContentVersion,
+                currentVersionName = currentSettings.otaContentVersionName
+            )
+        }
     }
 
     fun setUpdateManifestUrl(url: String) {
         val normalized = AppUpdateManager.normalizeManifestUrl(url)
         viewModelScope.launch { settingsStore.setUpdateManifestUrl(normalized) }
+    }
+
+    fun setOtaAutoSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setOtaAutoSyncEnabled(enabled) }
+    }
+
+    fun syncInternalOtaNow(
+        manifestUrl: String = settings.value.updateManifestUrl,
+        forceFilters: Boolean = true,
+        silent: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val currentSettings = settings.value
+            _otaSyncState.value = OtaSyncState.Syncing
+            val result = appUpdateManager.syncInternalElementsOta(
+                manifestUrl = manifestUrl,
+                currentContentVersion = currentSettings.otaContentVersion,
+                currentVersionName = currentSettings.otaContentVersionName,
+                forceSyncFiltersAndAssets = forceFilters,
+                adBlockEngine = adBlockEngine,
+                extensionManager = extensionManager,
+                dao = dao,
+                settingsStore = settingsStore
+            )
+            _otaSyncState.value = result
+            _remoteAdBlockRuleCount.value = adBlockEngine.remoteRuleCount
+            when (result) {
+                is OtaSyncState.Updated -> {
+                    _statusBanner.value = "Mise à jour interne installée (v${result.versionName}) : ${result.summary}"
+                }
+                is OtaSyncState.AlreadyUpToDate -> {
+                    if (!silent) {
+                        _statusBanner.value = "Fichiers et extensions à jour dans l'application."
+                    }
+                }
+                is OtaSyncState.Error -> {
+                    if (!silent) {
+                        _statusBanner.value = result.message
+                    }
+                }
+                else -> Unit
+            }
+        }
     }
 
     fun checkForAppUpdates(manifestUrl: String = settings.value.updateManifestUrl) {
@@ -2865,14 +2997,52 @@ class BrowserViewModel(
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
                     dest.outputStream().use { out -> input.copyTo(out) }
                 } ?: throw IllegalStateException("Image illisible.")
+                val dominantArgb = extractDominantAccentArgb(dest)
                 settingsStore.setCustomWallpaperPath(dest.absolutePath)
+                settingsStore.setWallpaperAccentColorArgb(dominantArgb)
                 settingsStore.setWallpaperPreset(WallpaperPreset.CUSTOM_PHOTO)
-            }.onSuccess {
-                _statusBanner.value = "Fond d'écran personnalisé appliqué."
+                dominantArgb
+            }.onSuccess { argb ->
+                _statusBanner.value = if (argb != 0) {
+                    "Fond d'écran et palette de couleurs appliqués."
+                } else {
+                    "Fond d'écran personnalisé appliqué."
+                }
             }.onFailure {
                 _statusBanner.value = "Impossible de charger la photo sélectionnée."
             }
         }
+    }
+
+    private fun extractDominantAccentArgb(file: File): Int {
+        return runCatching {
+            val boundsOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+            val sample = (maxDim / 48).coerceAtLeast(1)
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return@runCatching 0
+            var bestScore = -1f
+            var bestPixel = 0
+            val hsl = FloatArray(3)
+            for (y in 0 until bmp.height step 2) {
+                for (x in 0 until bmp.width step 2) {
+                    val px = bmp.getPixel(x, y)
+                    androidx.core.graphics.ColorUtils.colorToHSL(px, hsl)
+                    val sat = hsl[1]
+                    val lum = hsl[2]
+                    if (lum in 0.15f..0.82f) {
+                        val score = sat * (1f - kotlin.math.abs(lum - 0.5f))
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestPixel = px
+                        }
+                    }
+                }
+            }
+            bmp.recycle()
+            if (bestScore >= 0.14f) bestPixel else 0
+        }.getOrDefault(0)
     }
 
     fun setToolbarActionsOrderCsv(csv: String) = viewModelScope.launch {
@@ -2920,6 +3090,42 @@ class BrowserViewModel(
     fun setAutoRedirectAmpToCanonical(enabled: Boolean) = viewModelScope.launch { settingsStore.setAutoRedirectAmpToCanonical(enabled) }
     fun setAutoCloseInactiveTabDays(days: Int) = viewModelScope.launch { settingsStore.setAutoCloseInactiveTabDays(days) }
     fun setAutoArchiveInactiveTabs(archive: Boolean) = viewModelScope.launch { settingsStore.setAutoArchiveInactiveTabs(archive) }
+    fun setDynamicColorEnabled(enabled: Boolean) = viewModelScope.launch { settingsStore.setDynamicColorEnabled(enabled) }
+    fun setCornerStyle(style: CornerStyle) = viewModelScope.launch { settingsStore.setCornerStyle(style) }
+    fun setDynamicSiteTintEnabled(enabled: Boolean) = viewModelScope.launch { settingsStore.setDynamicSiteTintEnabled(enabled) }
+    fun setGlassBarsEnabled(enabled: Boolean) = viewModelScope.launch { settingsStore.setGlassBarsEnabled(enabled) }
+    fun setWallpaperBlurDp(blurDp: Int) = viewModelScope.launch { settingsStore.setWallpaperBlurDp(blurDp) }
+    fun setWallpaperDimAlpha(alpha: Float) = viewModelScope.launch { settingsStore.setWallpaperDimAlpha(alpha) }
+    fun clearWallpaperAccentSeed() = viewModelScope.launch { settingsStore.setWallpaperAccentColorArgb(0) }
+    fun setAutoPipOnVideoEnabled(enabled: Boolean) = viewModelScope.launch { settingsStore.setAutoPipOnVideoEnabled(enabled) }
+    fun setBotMinBatteryPercent(pct: Int) = viewModelScope.launch { settingsStore.setBotMinBatteryPercent(pct) }
+    fun setBotWifiOnly(wifiOnly: Boolean) = viewModelScope.launch { settingsStore.setBotWifiOnly(wifiOnly) }
+    fun setBotHourlyLimit(limit: Int) = viewModelScope.launch { settingsStore.setBotHourlyLimit(limit) }
+
+    fun toggleDarkWebBypassForHost(host: String) {
+        val clean = host.trim().lowercase()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val list = settings.value.darkWebBypassHostsCsv
+                .split(',')
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            val nowBypassed = if (clean in list) {
+                list.remove(clean)
+                false
+            } else {
+                list.add(clean)
+                true
+            }
+            settingsStore.setDarkWebBypassHostsCsv(list.sorted().joinToString(","))
+            _statusBanner.value = if (nowBypassed) {
+                "Mode sombre désactivé pour $clean"
+            } else {
+                "Mode sombre réactivé pour $clean"
+            }
+        }
+    }
 
     // --- 1. Biometric Session Gate ---
 
@@ -3402,8 +3608,10 @@ class BrowserViewModel(
         super.onCleared()
         pomodoroJob?.cancel()
         ttsController.release()
-        extensionManager.setRuntimeHost(null)
-        extensionManager.stopAllBackgroundWorkers()
+        runtimeHostInstance?.let { KestrelBotRuntime.detachUiHost(appContext, it) }
+        if (!KestrelBotRuntime.shouldSurviveActivityClose()) {
+            extensionManager.stopAllBackgroundWorkers()
+        }
         tabManager.destroyAll()
     }
 

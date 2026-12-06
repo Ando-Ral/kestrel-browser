@@ -128,6 +128,7 @@ fun BrowserToolboxSheet(
     onSaveMhtmlArchive: () -> Unit,
     onSendTabToDevices: () -> Unit,
     onSetForceDarkWeb: (Boolean) -> Unit,
+    onToggleDarkWebBypassHost: (String) -> Unit = {},
     onSetDataSaverNoImages: (Boolean) -> Unit,
     onToggleMute: () -> Unit,
     onScrollTop: () -> Unit,
@@ -211,6 +212,7 @@ fun BrowserToolboxSheet(
                     onCaptureFullPagePng = onCaptureFullPagePng,
                     onStartEyedropper = onStartEyedropper,
                     onSetForceDarkWeb = onSetForceDarkWeb,
+                    onToggleDarkWebBypassHost = onToggleDarkWebBypassHost,
                     onSetDataSaverNoImages = onSetDataSaverNoImages,
                     onToggleMute = onToggleMute,
                     onScrollTop = onScrollTop,
@@ -287,6 +289,7 @@ private fun PageToolsTab(
     onCaptureFullPagePng: () -> Unit,
     onStartEyedropper: () -> Unit,
     onSetForceDarkWeb: (Boolean) -> Unit,
+    onToggleDarkWebBypassHost: (String) -> Unit,
     onSetDataSaverNoImages: (Boolean) -> Unit,
     onToggleMute: () -> Unit,
     onScrollTop: () -> Unit,
@@ -425,6 +428,35 @@ private fun PageToolsTab(
                             Text("Assombrit automatiquement tous les sites", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(checked = settings.forceDarkWeb, onCheckedChange = onSetForceDarkWeb)
+                    }
+                    val activeHost = remember(activeTab.url) {
+                        if (activeTab.url.startsWith("http://") || activeTab.url.startsWith("https://")) {
+                            runCatching { android.net.Uri.parse(activeTab.url).host?.lowercase().orEmpty() }.getOrDefault("")
+                        } else ""
+                    }
+                    if (activeHost.isNotBlank()) {
+                        val isHostBypassed = settings.darkWebBypassHostsCsv
+                            .split(',')
+                            .any { it.trim().equals(activeHost, ignoreCase = true) }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(start = 34.dp)
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Assombrir ce site ($activeHost)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (!settings.forceDarkWeb) "Activez d'abord le mode sombre forcé" else if (isHostBypassed) "Site exclu du mode sombre" else "Mode sombre actif sur ce domaine",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.forceDarkWeb && !isHostBypassed,
+                                enabled = settings.forceDarkWeb,
+                                onCheckedChange = { onToggleDarkWebBypassHost(activeHost) },
+                                modifier = Modifier.testTag("toolbox_site_dark_switch")
+                            )
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Filled.HideImage, null, tint = MaterialTheme.colorScheme.primary)

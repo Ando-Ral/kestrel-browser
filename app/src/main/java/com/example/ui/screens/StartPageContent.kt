@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -64,6 +66,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -129,6 +132,9 @@ fun StartPageContent(
     }
 
     val bgTop = MaterialTheme.colorScheme.background
+    val cardContainerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(
+        alpha = if (settings.glassBarsEnabled) 0.74f else 1f
+    )
     val gradientColors = when (settings.wallpaperPreset) {
         WallpaperPreset.ICE_BLUE -> listOf(
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -136,13 +142,13 @@ fun StartPageContent(
             MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.4f)
         )
         WallpaperPreset.AURORA_CYAN -> listOf(
-            Color(0xFF00B4D8).copy(alpha = 0.28f),
-            Color(0xFF2EC4B6).copy(alpha = 0.16f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+            MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
             bgTop
         )
         WallpaperPreset.MIDNIGHT_SLATE -> listOf(
             Color(0xFF1E293B).copy(alpha = 0.55f),
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.18f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
             bgTop
         )
         WallpaperPreset.PURE_MINIMAL, WallpaperPreset.CUSTOM_PHOTO -> listOf(
@@ -160,16 +166,21 @@ fun StartPageContent(
 
     Box(modifier = Modifier.fillMaxSize().background(bgTop)) {
         if (customWallpaperBitmap != null) {
+            val imgMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && settings.wallpaperBlurDp > 0) {
+                Modifier.fillMaxSize().blur(settings.wallpaperBlurDp.dp)
+            } else {
+                Modifier.fillMaxSize()
+            }
             Image(
                 bitmap = customWallpaperBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = imgMod
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = settings.wallpaperDimAlpha))
             )
         }
 
@@ -209,7 +220,7 @@ fun StartPageContent(
                         Surface(
                             onClick = { onSearchOrNavigate("https://mail.google.com") },
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            color = cardContainerColor,
                             border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.testTag("start_open_gmail_chip")
                         ) {
@@ -278,7 +289,7 @@ fun StartPageContent(
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            color = cardContainerColor,
                             modifier = Modifier.size(50.dp)
                         ) {
                             Image(
@@ -288,17 +299,45 @@ fun StartPageContent(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = if (isPrivateTab) "Kestrel Privé" else "Kestrel",
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Épuré • Chromium • Extensions Desktop",
+                                text = if (isPrivateTab) "Mode furtif • Sans historique local" else "Épuré • Chromium • Extensions Desktop",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    if (isPrivateTab) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("start_private_stealth_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Navigation privée protégée",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
 
@@ -328,6 +367,7 @@ fun StartPageContent(
                             MinimalActionPill(
                                 icon = Icons.Filled.Extension,
                                 label = "$extensionsCount ext.",
+                                containerColor = cardContainerColor,
                                 onClick = onOpenExtensions
                             )
                         }
@@ -335,6 +375,7 @@ fun StartPageContent(
                             MinimalActionPill(
                                 icon = Icons.Filled.Key,
                                 label = "$savedPasswordsCount clés",
+                                containerColor = cardContainerColor,
                                 onClick = onOpenPasswords
                             )
                         }
@@ -342,6 +383,7 @@ fun StartPageContent(
                             MinimalActionPill(
                                 icon = Icons.Filled.Download,
                                 label = "Fichiers",
+                                containerColor = cardContainerColor,
                                 onClick = onOpenDownloads
                             )
                         }
@@ -349,6 +391,7 @@ fun StartPageContent(
                             MinimalActionPill(
                                 icon = Icons.Filled.Code,
                                 label = "DevTools",
+                                containerColor = cardContainerColor,
                                 onClick = onOpenDevTools
                             )
                         }
@@ -356,6 +399,7 @@ fun StartPageContent(
                             MinimalActionPill(
                                 icon = Icons.Filled.Info,
                                 label = "À propos",
+                                containerColor = cardContainerColor,
                                 onClick = onOpenAbout
                             )
                         }
@@ -407,7 +451,7 @@ fun StartPageContent(
                             ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    color = cardContainerColor,
                                     border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier.size(44.dp)
                                 ) {
@@ -465,7 +509,7 @@ fun StartPageContent(
                         Spacer(modifier = Modifier.height(6.dp))
                         Surface(
                             shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            color = cardContainerColor,
                             border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -558,7 +602,7 @@ fun StartPageContent(
                         Spacer(modifier = Modifier.height(6.dp))
                         Surface(
                             shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            color = cardContainerColor,
                             border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -611,7 +655,7 @@ fun StartPageContent(
                 Surface(
                     onClick = onOpenAbout,
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = cardContainerColor,
                     border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.padding(top = 6.dp, bottom = 12.dp).testTag("start_about_footer")
                 ) {
@@ -682,12 +726,13 @@ fun StartPageContent(
 private fun MinimalActionPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = containerColor,
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(

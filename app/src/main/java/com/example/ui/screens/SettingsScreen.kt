@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fingerprint
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -75,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -90,12 +95,15 @@ import com.example.data.local.TabLayoutStyle
 import com.example.data.local.UiDensity
 import com.example.data.local.WallpaperPreset
 import com.example.engine.AppUpdateCheckState
+import com.example.engine.OtaSyncState
 import com.example.engine.SystemResourceSnapshot
 import com.example.ui.E2eeSyncUiState
 import com.example.ui.GoogleSignInButton
 import com.example.ui.theme.AccentTheme
+import com.example.ui.theme.CornerStyle
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.isThemeDarkActive
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -108,12 +116,20 @@ fun SettingsScreen(
     profiles: List<BrowserProfileEntity>,
     appCacheMb: Long,
     updateCheckState: AppUpdateCheckState,
+    otaSyncState: OtaSyncState = OtaSyncState.Idle,
     resourceSnapshot: SystemResourceSnapshot,
     currentUserEmail: String?,
     savedPasswordsCount: Int,
     e2eeSyncState: E2eeSyncUiState,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAccentTheme: (AccentTheme) -> Unit,
+    onSetDynamicColorEnabled: (Boolean) -> Unit = {},
+    onSetCornerStyle: (CornerStyle) -> Unit = {},
+    onSetDynamicSiteTintEnabled: (Boolean) -> Unit = {},
+    onSetGlassBarsEnabled: (Boolean) -> Unit = {},
+    onSetWallpaperBlurDp: (Int) -> Unit = {},
+    onSetWallpaperDimAlpha: (Float) -> Unit = {},
+    onClearWallpaperAccentSeed: () -> Unit = {},
     onSetAddressBarPosition: (AddressBarPosition) -> Unit,
     onSetAddressBarSwipeTabsEnabled: (Boolean) -> Unit,
     onSetTabLayoutStyle: (TabLayoutStyle) -> Unit,
@@ -138,6 +154,11 @@ fun SettingsScreen(
     onSetAutoConnectGoogleWeb: (Boolean) -> Unit,
     onSetLiveSearchSuggestions: (Boolean) -> Unit,
     onSetBackgroundAudioEnabled: (Boolean) -> Unit,
+    onSetAutoPipOnVideoEnabled: (Boolean) -> Unit = {},
+    onToggleDarkWebBypassHost: (String) -> Unit = {},
+    onSetBotMinBatteryPercent: (Int) -> Unit = {},
+    onSetBotWifiOnly: (Boolean) -> Unit = {},
+    onSetBotHourlyLimit: (Int) -> Unit = {},
     onSetCustomUserAgent: (String) -> Unit,
     onSetMaxActiveTabs: (Int) -> Unit,
     onSetAutoHibernationMinutes: (Int) -> Unit,
@@ -159,6 +180,8 @@ fun SettingsScreen(
     onOpenPasswords: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
+    onToggleOtaAutoSync: (Boolean) -> Unit = {},
+    onSyncOtaNow: () -> Unit = onOpenUpdateDialog,
     onGoogleSignInSuccess: () -> Unit,
     onSignOut: () -> Unit,
     onBack: () -> Unit
@@ -254,7 +277,7 @@ fun SettingsScreen(
                     icon = { Icon(Icons.Filled.Palette, null, tint = MaterialTheme.colorScheme.primary) }
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(settings.cornerStyle.omniboxDp.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth()
@@ -296,7 +319,7 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text("Mode d'affichage", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         ThemeMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = settings.themeMode == mode,
@@ -306,7 +329,18 @@ fun SettingsScreen(
                         }
                     }
 
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        SettingsSwitchRow(
+                            title = "Couleurs dynamiques Material You",
+                            subtitle = "Adapte la palette Kestrel aux couleurs de votre fond d'écran système",
+                            checked = settings.dynamicColorEnabled,
+                            onCheckedChange = onSetDynamicColorEnabled,
+                            testTag = "settings_dynamic_color_switch"
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(6.dp))
+                    val darkPaletteActive = isThemeDarkActive(settings.themeMode)
                     Text("Accentuation (${settings.accentTheme.labelFr})", style = MaterialTheme.typography.labelLarge)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -314,13 +348,13 @@ fun SettingsScreen(
                         modifier = Modifier.padding(vertical = 4.dp)
                     ) {
                         AccentTheme.entries.forEach { accent ->
-                            val isSelected = settings.accentTheme == accent
-                            val swatchColor = if (
-                                settings.themeMode == ThemeMode.DARK ||
-                                (settings.themeMode == ThemeMode.SYSTEM && androidx.compose.foundation.isSystemInDarkTheme())
-                            ) accent.darkPrimary else accent.lightPrimary
+                            val isSelected = settings.accentTheme == accent && settings.wallpaperAccentColorArgb == 0
+                            val swatchColor = if (darkPaletteActive) accent.darkPrimary else accent.lightPrimary
                             Surface(
-                                onClick = { onSetAccentTheme(accent) },
+                                onClick = {
+                                    if (settings.wallpaperAccentColorArgb != 0) onClearWallpaperAccentSeed()
+                                    onSetAccentTheme(accent)
+                                },
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(
@@ -342,6 +376,34 @@ fun SettingsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
+                    Text("Forme des coins & boutons", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CornerStyle.entries.forEach { style ->
+                            FilterChip(
+                                selected = settings.cornerStyle == style,
+                                onClick = { onSetCornerStyle(style) },
+                                label = { Text(style.labelFr) }
+                            )
+                        }
+                    }
+
+                    SettingsSwitchRow(
+                        title = "Barres translucides (Glassmorphism)",
+                        subtitle = "Effet givré léger sur l'omnibox, la barre inférieure et les cartes d'accueil",
+                        checked = settings.glassBarsEnabled,
+                        onCheckedChange = onSetGlassBarsEnabled,
+                        testTag = "settings_glass_bars_switch"
+                    )
+
+                    SettingsSwitchRow(
+                        title = "Teinte dynamique selon le site",
+                        subtitle = "Harmonise discrètement les barres avec la couleur thème du site visité",
+                        checked = settings.dynamicSiteTintEnabled,
+                        onCheckedChange = onSetDynamicSiteTintEnabled,
+                        testTag = "settings_site_tint_switch"
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text("Fond de la page d'accueil", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         WallpaperPreset.entries.forEach { preset ->
@@ -361,6 +423,52 @@ fun SettingsScreen(
                                 } else null,
                                 label = { Text(preset.labelFr) }
                             )
+                        }
+                    }
+
+                    if (settings.wallpaperPreset == WallpaperPreset.CUSTOM_PHOTO && settings.customWallpaperPath.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                Text(
+                                    text = "Flou de la photo : ${settings.wallpaperBlurDp} dp",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Slider(
+                                    value = settings.wallpaperBlurDp.toFloat(),
+                                    onValueChange = { onSetWallpaperBlurDp(it.roundToInt()) },
+                                    valueRange = 0f..24f
+                                )
+                            }
+                            Text(
+                                text = "Opacité du voile lisible : ${(settings.wallpaperDimAlpha * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Slider(
+                                value = settings.wallpaperDimAlpha,
+                                onValueChange = onSetWallpaperDimAlpha,
+                                valueRange = 0.20f..0.90f
+                            )
+                            if (settings.wallpaperAccentColorArgb != 0) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(settings.wallpaperAccentColorArgb))
+                                    )
+                                    Text(
+                                        text = "Accentuation extraite de la photo active",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = onClearWallpaperAccentSeed) {
+                                        Text("Réinitialiser")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -628,6 +736,38 @@ fun SettingsScreen(
                         checked = settings.backgroundAudioEnabled,
                         onCheckedChange = onSetBackgroundAudioEnabled
                     )
+                    SettingsSwitchRow(
+                        title = "Picture-in-Picture automatique sur vidéo",
+                        subtitle = "Réduit automatiquement la vidéo en fenêtre flottante quand vous quittez Kestrel",
+                        checked = settings.autoPipOnVideoEnabled,
+                        onCheckedChange = onSetAutoPipOnVideoEnabled,
+                        testTag = "settings_auto_pip_switch"
+                    )
+
+                    val darkBypassHosts = remember(settings.darkWebBypassHostsCsv) {
+                        settings.darkWebBypassHostsCsv.split(',')
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                    }
+                    if (darkBypassHosts.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.DarkMode, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Text("Exclusions du mode sombre Web", style = MaterialTheme.typography.labelLarge)
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            darkBypassHosts.forEach { host ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onToggleDarkWebBypassHost(host) },
+                                    label = { Text(host) },
+                                    trailingIcon = {
+                                        Icon(Icons.Filled.Close, contentDescription = "Réactiver mode sombre sur $host", modifier = Modifier.size(14.dp))
+                                    }
+                                )
+                            }
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text("Moteur de recherche", style = MaterialTheme.typography.labelLarge)
@@ -850,6 +990,49 @@ fun SettingsScreen(
                 }
             }
 
+            // 5b. Ando BOT Safety Guardrails & Quotas
+            item {
+                SettingsSectionCard(
+                    title = "Ando BOT — Sécurité & Quotas",
+                    icon = { Icon(Icons.Filled.SmartToy, null, tint = MaterialTheme.colorScheme.primary) }
+                ) {
+                    Text(
+                        text = "Protection batterie & réseau : Ando BOT se met en pause proprement si une règle est franchie.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text("Batterie minimale requise (hors charge)", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Aucune", 10 to "10%", 15 to "15%", 25 to "25%").forEach { (pct, label) ->
+                            FilterChip(
+                                selected = settings.botMinBatteryPercent == pct,
+                                onClick = { onSetBotMinBatteryPercent(pct) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    SettingsSwitchRow(
+                        title = "Wi-Fi uniquement pour Ando BOT",
+                        subtitle = "Interrompt ou empêche l'automatisation sur données mobiles (4G/5G)",
+                        checked = settings.botWifiOnly,
+                        onCheckedChange = onSetBotWifiOnly,
+                        testTag = "settings_bot_wifi_only_switch"
+                    )
+
+                    Text("Limite de tâches par heure", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Illimitée", 20 to "20 / h", 40 to "40 / h", 80 to "80 / h").forEach { (limit, label) ->
+                            FilterChip(
+                                selected = settings.botHourlyLimit == limit,
+                                onClick = { onSetBotHourlyLimit(limit) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+            }
+
             // 6. Account & E2EE Sync
             item {
                 SettingsSectionCard(
@@ -904,21 +1087,40 @@ fun SettingsScreen(
                     title = "Mises à jour & À propos",
                     icon = { Icon(Icons.Filled.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary) }
                 ) {
-                    val updateSummary = when (updateCheckState) {
-                        is AppUpdateCheckState.Available -> "Mise à jour v${updateCheckState.metadata.latestVersionName} disponible !"
-                        is AppUpdateCheckState.UpToDate -> "À jour (v${updateCheckState.currentVersionName})"
-                        is AppUpdateCheckState.Checking -> "Vérification en cours…"
-                        is AppUpdateCheckState.Error -> updateCheckState.message
-                        AppUpdateCheckState.Idle -> "Version actuelle : v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                    val updateSummary = when {
+                        otaSyncState is OtaSyncState.Syncing -> "Synchronisation interne en cours…"
+                        otaSyncState is OtaSyncState.Updated -> otaSyncState.summary
+                        updateCheckState is AppUpdateCheckState.Available -> "Release v${updateCheckState.metadata.latestVersionName} publiée • Contenu OTA #${settings.otaContentVersion}"
+                        updateCheckState is AppUpdateCheckState.UpToDate -> "À jour (v${updateCheckState.currentVersionName} • OTA #${settings.otaContentVersion})"
+                        updateCheckState is AppUpdateCheckState.Checking -> "Vérification en cours…"
+                        updateCheckState is AppUpdateCheckState.Error -> updateCheckState.message
+                        else -> "App v${BuildConfig.VERSION_NAME} • Contenu OTA v${settings.otaContentVersionName} (#${settings.otaContentVersion})"
                     }
                     Text(updateSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (settings.otaLastSyncSummary.isNotBlank()) {
+                        Text(
+                            text = settings.otaLastSyncSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    SettingsSwitchRow(
+                        title = "Auto-mise à jour interne (sans APK)",
+                        subtitle = "Installe automatiquement les nouveaux fichiers d'extensions, filtres et éléments dans l'app",
+                        checked = settings.otaAutoSyncEnabled,
+                        onCheckedChange = onToggleOtaAutoSync,
+                        testTag = "settings_ota_auto_sync_switch"
+                    )
                     Button(
-                        onClick = onOpenUpdateDialog,
+                        onClick = {
+                            onSyncOtaNow()
+                            onOpenUpdateDialog()
+                        },
                         modifier = Modifier.fillMaxWidth().testTag("settings_check_update_btn")
                     ) {
                         Icon(Icons.Filled.SystemUpdate, null, Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Rechercher une mise à jour")
+                        Text("Mettre à jour dans l'app (sans APK)")
                     }
                     OutlinedButton(
                         onClick = onOpenAbout,

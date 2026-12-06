@@ -18,4 +18,5 @@
     <string name="about_title">À propos</string>
     <string name="autofill_service_label">Kestrel Passwords</string>
     <string name="widget_search_label">Recherche Kestrel</string>
+    <string name="widget_ando_bot_label">Ando BOT • Logs &amp; Panel</string>
 </resources>

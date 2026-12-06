@@ -24,7 +24,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -149,6 +149,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -178,6 +179,7 @@ import com.example.ui.BrowserDestination
 import com.example.ui.BrowserViewModel
 import com.example.ui.SearchSuggestion
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.buildStealthPrivateColorScheme
 
 @Composable
 fun BrowserMainShell(
@@ -192,6 +194,7 @@ fun BrowserMainShell(
     savedCredentials: List<SavedCredentialEntity>,
     resourceSnapshot: SystemResourceSnapshot,
     statusBanner: String?,
+    isInPipMode: Boolean = false,
     triggerVoiceSearch: Boolean = false,
     onConsumeVoiceTrigger: () -> Unit = {},
     onOpenAuthForSync: () -> Unit,
@@ -208,6 +211,8 @@ fun BrowserMainShell(
 
     val isImmersiveFullscreen by viewModel.isImmersiveFullscreen.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+    val otaSyncState by viewModel.otaSyncState.collectAsStateWithLifecycle()
+    val otaPreviewState by viewModel.otaPreviewState.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val backgroundWorkerViews by viewModel.extensionManager.backgroundWebViewsFlow.collectAsStateWithLifecycle()
     val backgroundWorkerTabs = remember(tabs, activeTab.id) {
@@ -291,7 +296,7 @@ fun BrowserMainShell(
             }
         ) { innerPadding ->
             Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                if (isExpanded && !isImmersiveFullscreen) {
+                if (isExpanded && !isImmersiveFullscreen && !isInPipMode) {
                     BrowserNavigationRail(
                         destination = destination,
                         tabsCount = tabs.size,
@@ -319,6 +324,7 @@ fun BrowserMainShell(
                                 savedCredentials = savedCredentials,
                                 resourceSnapshot = resourceSnapshot,
                                 isImmersiveFullscreen = isImmersiveFullscreen,
+                                isInPipMode = isInPipMode,
                                 applyBottomNavPadding = !isExpanded || settings.addressBarPosition == AddressBarPosition.BOTTOM,
                                 triggerVoiceSearch = triggerVoiceSearch,
                                 onConsumeVoiceTrigger = onConsumeVoiceTrigger,
@@ -337,9 +343,18 @@ fun BrowserMainShell(
         AppUpdateDialog(
             currentVersionName = BuildConfig.VERSION_NAME,
             currentVersionCode = BuildConfig.VERSION_CODE,
+            otaContentVersion = settings.otaContentVersion,
+            otaContentVersionName = settings.otaContentVersionName,
+            otaLastSyncSummary = settings.otaLastSyncSummary,
+            otaAutoSyncEnabled = settings.otaAutoSyncEnabled,
+            otaSyncState = otaSyncState,
+            otaPreviewState = otaPreviewState,
             updateState = updateCheckState,
             manifestUrl = settings.updateManifestUrl,
             onSaveManifestUrl = { viewModel.setUpdateManifestUrl(it) },
+            onToggleOtaAutoSync = { viewModel.setOtaAutoSyncEnabled(it) },
+            onPreviewOtaNow = { url -> viewModel.previewInternalOtaNow(url) },
+            onSyncOtaNow = { url -> viewModel.syncInternalOtaNow(url, forceFilters = true, silent = false) },
             onCheckNow = { url -> viewModel.checkForAppUpdates(url) },
             onOpenStoreUpdate = { meta -> viewModel.launchAppUpdate(meta, preferStore = false) },
             onOpenReleasePage = { meta -> viewModel.launchAppUpdate(meta.copy(apkDownloadUrl = ""), preferStore = false) },
@@ -485,11 +500,13 @@ private fun BrowserViewport(
     savedCredentials: List<SavedCredentialEntity>,
     resourceSnapshot: SystemResourceSnapshot,
     isImmersiveFullscreen: Boolean,
+    isInPipMode: Boolean = false,
     applyBottomNavPadding: Boolean,
     triggerVoiceSearch: Boolean,
     onConsumeVoiceTrigger: () -> Unit,
     onOpenAuthForSync: () -> Unit
 ) {
+    val hideChrome = isImmersiveFullscreen || isInPipMode
     val context = LocalContext.current
     val activity = context as? Activity
     val haptics = LocalHapticFeedback.current
@@ -684,7 +701,13 @@ private fun BrowserViewport(
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .background(
+                        if (settings.glassBarsEnabled) {
+                            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                    )
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -735,31 +758,45 @@ private fun BrowserViewport(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (!isImmersiveFullscreen) {
-            if (settings.addressBarPosition == AddressBarPosition.TOP) {
-                Surface(
-                    tonalElevation = 0.dp,
-                    color = MaterialTheme.colorScheme.background,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.statusBarsPadding()) {
-                        omniboxBar()
-                        extensionQuickStrip()
-                        AnimatedVisibility(visible = activeTab.isLoading) {
-                            LinearProgressIndicator(
-                                progress = { (activeTab.progress.coerceIn(5, 100)) / 100f },
-                                trackColor = Color.Transparent,
-                                modifier = Modifier.fillMaxWidth().height(2.dp)
-                            )
-                        }
-                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                    }
-                }
-            } else {
-                Spacer(modifier = Modifier.statusBarsPadding())
-            }
+    val viewportContent: @Composable () -> Unit = {
+        val baseBarColor = MaterialTheme.colorScheme.background
+        val tintedTarget = if (
+            settings.dynamicSiteTintEnabled &&
+            !activeTab.isPrivate &&
+            activeTab.themeColorArgb != null &&
+            activeTab.url != "kestrel://start"
+        ) {
+            lerp(baseBarColor, Color(activeTab.themeColorArgb), 0.18f)
+        } else {
+            baseBarColor
         }
+        val chromeBgColor = if (settings.glassBarsEnabled) tintedTarget.copy(alpha = 0.88f) else tintedTarget
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (!hideChrome) {
+                if (settings.addressBarPosition == AddressBarPosition.TOP) {
+                    Surface(
+                        tonalElevation = 0.dp,
+                        color = chromeBgColor,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.statusBarsPadding()) {
+                            omniboxBar()
+                            extensionQuickStrip()
+                            AnimatedVisibility(visible = activeTab.isLoading) {
+                                LinearProgressIndicator(
+                                    progress = { (activeTab.progress.coerceIn(5, 100)) / 100f },
+                                    trackColor = Color.Transparent,
+                                    modifier = Modifier.fillMaxWidth().height(2.dp)
+                                )
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.statusBarsPadding())
+                }
+            }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val hasSplitPanel = activeSidePanelExt != null || devToolsVisible
@@ -853,7 +890,7 @@ private fun BrowserViewport(
                         ) {
                             // #58 Anti-phishing alert banner
                             val phishing = activeTab.phishingWarning
-                            if (!isImmersiveFullscreen && phishing != null && phishing.isSuspicious) {
+                            if (!hideChrome && phishing != null && phishing.isSuspicious) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     shape = RoundedCornerShape(12.dp),
@@ -907,7 +944,7 @@ private fun BrowserViewport(
                             }
 
                             // #40 French in-page translation banner
-                            if (!isImmersiveFullscreen && activeTab.isTranslatedToFrench) {
+                            if (!hideChrome && activeTab.isTranslatedToFrench) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.primaryContainer,
                                     shape = RoundedCornerShape(12.dp),
@@ -934,7 +971,7 @@ private fun BrowserViewport(
 
                             // #88 Incoming cross-device shared tab banner
                             val firstShared = incomingSharedTabs.firstOrNull()
-                            if (!isImmersiveFullscreen && firstShared != null) {
+                            if (!hideChrome && firstShared != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                     shape = RoundedCornerShape(12.dp),
@@ -968,7 +1005,7 @@ private fun BrowserViewport(
                             val discoveredFeedUrl = activeTab.discoveredRssFeedUrl
                             val alreadySubscribedRss = !discoveredFeedUrl.isNullOrBlank() &&
                                 rssFeeds.any { it.feedUrl.equals(discoveredFeedUrl, ignoreCase = true) }
-                            if (!isImmersiveFullscreen && !discoveredFeedUrl.isNullOrBlank() && !alreadySubscribedRss) {
+                            if (!hideChrome && !discoveredFeedUrl.isNullOrBlank() && !alreadySubscribedRss) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.primaryContainer,
                                     shape = RoundedCornerShape(12.dp),
@@ -1101,7 +1138,7 @@ private fun BrowserViewport(
             }
 
             // Floating Autofill & Gmail Continuity Bar
-            if (!isImmersiveFullscreen && !dismissedAutofillForKey && activeTab.url.startsWith("http") && (matchingCreds.isNotEmpty() || isGoogleAuthHost)) {
+            if (!hideChrome && !dismissedAutofillForKey && activeTab.url.startsWith("http") && (matchingCreds.isNotEmpty() || isGoogleAuthHost)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -1147,7 +1184,7 @@ private fun BrowserViewport(
             }
 
             // Floating 1-Tap Chrome Web Store Install Bar
-            if (!isImmersiveFullscreen && chromeStoreExtId != null) {
+            if (!hideChrome && chromeStoreExtId != null) {
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1235,7 +1272,7 @@ private fun BrowserViewport(
             }
 
             // Immersive Fullscreen Exit FAB
-            if (isImmersiveFullscreen) {
+            if (isImmersiveFullscreen && !isInPipMode) {
                 BackHandler { viewModel.toggleImmersiveFullscreen() }
                 FloatingActionButton(
                     onClick = { viewModel.toggleImmersiveFullscreen() },
@@ -1246,9 +1283,9 @@ private fun BrowserViewport(
             }
         }
 
-        if (!isImmersiveFullscreen) {
+        if (!hideChrome) {
             if (settings.addressBarPosition == AddressBarPosition.BOTTOM) {
-                Surface(tonalElevation = 0.dp, color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
+                Surface(tonalElevation = 0.dp, color = chromeBgColor, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = if (applyBottomNavPadding) Modifier.navigationBarsPadding() else Modifier) {
                         HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         AnimatedVisibility(visible = activeTab.isLoading) {
@@ -1269,6 +1306,7 @@ private fun BrowserViewport(
                     canGoForward = activeTab.canGoForward,
                     tabsCount = tabsCount,
                     enabledExtensionsCount = enabledExtensions.size,
+                    containerColor = chromeBgColor,
                     onBack = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.goBack()
@@ -1296,6 +1334,18 @@ private fun BrowserViewport(
                 )
             }
         }
+    }
+    }
+
+    if (activeTab.isPrivate) {
+        MaterialTheme(
+            colorScheme = buildStealthPrivateColorScheme(),
+            typography = MaterialTheme.typography,
+            shapes = MaterialTheme.shapes,
+            content = viewportContent
+        )
+    } else {
+        viewportContent()
     }
 
     // #20 HTML5 Video Fullscreen Overlay with Double-Tap Seek & Brightness/Volume Vertical Gestures
@@ -1585,6 +1635,7 @@ private fun BrowserViewport(
             onSaveMhtmlArchive = { viewModel.closeToolbox(); viewModel.saveCurrentPageAsMhtml() },
             onSendTabToDevices = { viewModel.closeToolbox(); viewModel.sendActiveTabToDevices() },
             onSetForceDarkWeb = { viewModel.setForceDarkWeb(it) },
+            onToggleDarkWebBypassHost = { viewModel.toggleDarkWebBypassForHost(it) },
             onSetDataSaverNoImages = { viewModel.setDataSaverNoImages(it) },
             onToggleMute = { viewModel.toggleMuteActiveTab() },
             onScrollTop = { viewModel.closeToolbox(); viewModel.scrollPageTop() },
@@ -1870,31 +1921,47 @@ private fun OmniboxToolbar(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(settings.cornerStyle.omniboxDp.dp),
                 border = BorderStroke(
                     width = if (omniboxFocused) 1.5.dp else 1.dp,
                     color = if (omniboxFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                 ),
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                color = if (settings.glassBarsEnabled) {
+                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.86f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .pointerInput(settings.addressBarSwipeTabsEnabled, omniboxFocused) {
-                        if (settings.addressBarSwipeTabsEnabled && !omniboxFocused) {
-                            var totalDrag = 0f
-                            var switched = false
-                            detectHorizontalDragGestures(
+                        if (!omniboxFocused) {
+                            var dragX = 0f
+                            var dragY = 0f
+                            var triggered = false
+                            detectDragGestures(
                                 onDragStart = {
-                                    totalDrag = 0f
-                                    switched = false
+                                    dragX = 0f
+                                    dragY = 0f
+                                    triggered = false
                                 },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    totalDrag += dragAmount
-                                    if (!switched && kotlin.math.abs(totalDrag) >= 75f) {
-                                        switched = true
-                                        change.consume()
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSwitchAdjacentTab(if (totalDrag > 0f) -1 else 1)
+                                onDrag = { change, dragAmount ->
+                                    dragX += dragAmount.x
+                                    dragY += dragAmount.y
+                                    if (!triggered) {
+                                        val absX = kotlin.math.abs(dragX)
+                                        val absY = kotlin.math.abs(dragY)
+                                        if (settings.addressBarSwipeTabsEnabled && absX >= 75f && absX > absY * 1.25f) {
+                                            triggered = true
+                                            change.consume()
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSwitchAdjacentTab(if (dragX > 0f) -1 else 1)
+                                        } else if (absY >= 46f && absY > absX * 1.3f) {
+                                            triggered = true
+                                            change.consume()
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenTabs()
+                                        }
                                     }
                                 }
                             )
@@ -2186,6 +2253,7 @@ private fun BottomBrowserBar(
     canGoForward: Boolean,
     tabsCount: Int,
     enabledExtensionsCount: Int,
+    containerColor: Color = MaterialTheme.colorScheme.background,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onHome: () -> Unit,
@@ -2199,7 +2267,7 @@ private fun BottomBrowserBar(
         if (parsed.size >= 3) parsed else defaultOrder
     }
 
-    Surface(tonalElevation = 0.dp, color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
+    Surface(tonalElevation = 0.dp, color = containerColor, modifier = Modifier.fillMaxWidth()) {
         Column {
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Row(

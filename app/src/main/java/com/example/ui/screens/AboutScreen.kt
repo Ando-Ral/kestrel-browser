@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.engine.AppUpdateCheckState
+import com.example.engine.OtaSyncState
 import com.example.engine.SystemResourceSnapshot
 import com.example.ui.theme.JetBrainsMonoFamily
 
@@ -65,7 +66,10 @@ fun AboutScreen(
     resourceSnapshot: SystemResourceSnapshot,
     totalAdsBlocked: Long,
     updateCheckState: AppUpdateCheckState,
+    otaSyncState: OtaSyncState = OtaSyncState.Idle,
+    otaContentVersionName: String = BuildConfig.VERSION_NAME,
     onCheckForUpdates: () -> Unit,
+    onSyncOtaNow: () -> Unit = onCheckForUpdates,
     onOpenUpdateDialog: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -162,32 +166,36 @@ fun AboutScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        val statusLabel = when (updateCheckState) {
-                            is AppUpdateCheckState.Idle -> "Version installée : v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
-                            is AppUpdateCheckState.Checking -> "Recherche d'une mise à jour en cours…"
-                            is AppUpdateCheckState.Available -> "Nouvelle version disponible : v${updateCheckState.metadata.latestVersionName} !"
-                            is AppUpdateCheckState.UpToDate -> "Votre application Kestrel est à jour (v${updateCheckState.currentVersionName})."
-                            is AppUpdateCheckState.Error -> "Erreur : ${updateCheckState.message}"
+                        val statusLabel = when {
+                            otaSyncState is OtaSyncState.Syncing -> "Mise à jour interne en cours (sans APK)…"
+                            otaSyncState is OtaSyncState.Updated -> otaSyncState.summary
+                            updateCheckState is AppUpdateCheckState.Checking -> "Recherche d'une mise à jour en cours…"
+                            updateCheckState is AppUpdateCheckState.Available -> "Version v${updateCheckState.metadata.latestVersionName} disponible • Contenu OTA v$otaContentVersionName"
+                            updateCheckState is AppUpdateCheckState.UpToDate -> "App v${updateCheckState.currentVersionName} • Contenu OTA v$otaContentVersionName à jour"
+                            updateCheckState is AppUpdateCheckState.Error -> "Erreur : ${updateCheckState.message}"
+                            else -> "App v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • Contenu interne OTA v$otaContentVersionName"
                         }
                         Text(
                             text = statusLabel,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (updateCheckState is AppUpdateCheckState.Available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (otaSyncState is OtaSyncState.Updated || updateCheckState is AppUpdateCheckState.Available) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    onCheckForUpdates()
+                                    onSyncOtaNow()
                                     onOpenUpdateDialog()
                                 },
                                 modifier = Modifier.weight(1f).testTag("about_check_updates_btn")
                             ) {
-                                Text("Rechercher une mise à jour")
+                                Text("Mise à jour interne")
                             }
-                            if (updateCheckState is AppUpdateCheckState.Available) {
-                                OutlinedButton(onClick = onOpenUpdateDialog) {
-                                    Text("Mettre à jour")
-                                }
+                            OutlinedButton(onClick = onOpenUpdateDialog) {
+                                Text("Options")
                             }
                         }
                     }

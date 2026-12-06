@@ -147,6 +147,9 @@ class ExtensionManager(
     @Volatile
     private var runtimeHost: ExtensionRuntimeHost? = null
 
+    @Volatile
+    var onExtensionStorageChanged: ((String) -> Unit)? = null
+
     private val _contextMenusFlow = MutableStateFlow<List<ExtensionContextMenuItem>>(emptyList())
     val contextMenusFlow: StateFlow<List<ExtensionContextMenuItem>> = _contextMenusFlow.asStateFlow()
 
@@ -836,12 +839,12 @@ class ExtensionManager(
             ).copy(id = BuiltinPrSocialExtensionSource.EXTENSION_ID, enabled = true)
             dao.upsertExtension(entity)
             withContext(Dispatchers.Main) {
-                syncBackgroundWorkers()
+                restartBackgroundWorker(BuiltinPrSocialExtensionSource.EXTENSION_ID)
             }
             ExtensionImportResult.Success(entity, requiresPermissionApproval = false)
         } catch (e: Exception) {
             targetDir.deleteRecursively()
-            ExtensionImportResult.Error(e.localizedMessage ?: "Erreur d'installation de pr.social Instagram Auto.")
+            ExtensionImportResult.Error(e.localizedMessage ?: "Erreur d'installation d'Ando BOT.")
         }
     }
 
@@ -888,6 +891,81 @@ class ExtensionManager(
                     restartBackgroundWorker(extension.id)
                 }
             }
+        }
+    }
+
+    /**
+     * Installs or updates extension web files (.html/.css/.js/.json/.txt/.md/.svg) from an OTA bundle
+     * strictly inside filesDir/extensions without touching native/executable code.
+     */
+    suspend fun applyOtaExtensionFiles(
+        extId: String,
+        manifestJson: String?,
+        files: Map<String, String>,
+        enabledByDefault: Boolean = true
+    ): Result<ExtensionEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = extId.trim()
+            require(cleanId.isNotBlank()) { "ID d'extension OTA manquant." }
+
+            val allowedExts = setOf("html", "htm", "css", "js", "mjs", "json", "md", "txt", "svg")
+            val blockedExts = setOf("apk", "dex", "jar", "so", "elf", "exe", "sh", "bat", "bin", "dylib", "dll")
+            fun validateRelPath(relPath: String) {
+                val trimmed = relPath.trim()
+                require(trimmed.isNotBlank() && !trimmed.startsWith("/") && !trimmed.contains("..")) {
+                    "Chemin OTA invalide : $relPath"
+                }
+                val fileExt = trimmed.substringAfterLast('.', "").lowercase()
+                require(fileExt !in blockedExts && fileExt in allowedExts) {
+                    "Type de fichier non autorisé pour OTA : .$fileExt"
+                }
+            }
+
+            files.keys.forEach { validateRelPath(it) }
+
+            val existing = dao.getExtensionById(cleanId)
+            val dirName = existing?.installDirName?.takeIf { it.isNotBlank() }
+                ?: "ext_${cleanId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}"
+            val targetDir = File(extensionsRoot, dirName)
+            targetDir.mkdirs()
+
+            files.forEach { (relPath, content) ->
+                val outFile = resolveSafeExtensionFile(dirName, relPath)
+                outFile.parentFile?.mkdirs()
+                outFile.writeText(content, Charsets.UTF_8)
+            }
+
+            val resolvedManifest = manifestJson?.trim()?.takeIf { it.isNotBlank() }
+                ?: files["manifest.json"]
+                ?: run {
+                    val mFile = resolveSafeExtensionFile(dirName, "manifest.json")
+                    if (mFile.exists()) mFile.readText(Charsets.UTF_8) else ""
+                }
+            require(resolvedManifest.isNotBlank()) { "manifest.json manquant pour l'extension OTA $cleanId" }
+
+            if (manifestJson != null && !files.containsKey("manifest.json")) {
+                resolveSafeExtensionFile(dirName, "manifest.json").writeText(resolvedManifest, Charsets.UTF_8)
+            }
+
+            val normalized = ExtensionManifestParser.normalizeManifest(
+                manifestText = resolvedManifest,
+                fallbackId = cleanId,
+                sourceType = existing?.sourceType ?: "OTA_INTERNAL",
+                installDirName = dirName,
+                defaultEnabled = existing?.enabled ?: enabledByDefault
+            ).copy(
+                id = cleanId,
+                enabled = existing?.enabled ?: enabledByDefault,
+                installedAt = existing?.installedAt ?: System.currentTimeMillis()
+            )
+            dao.upsertExtension(normalized)
+            syncDnrRulesForAllEnabledExtensions()
+            if (normalized.enabled) {
+                withContext(Dispatchers.Main) {
+                    restartBackgroundWorker(cleanId)
+                }
+            }
+            normalized
         }
     }
 
@@ -1133,6 +1211,7 @@ class ExtensionManager(
         runtimeHost?.getActiveTabInfo()?.let { active ->
             runtimeHost?.evaluateJsInTab(active.stringId, js)
         }
+        onExtensionStorageChanged?.invoke(extensionId)
     }
 
     fun setStorageValueSync(extensionId: String, key: String, valueJson: String) {
@@ -1240,6 +1319,12 @@ class ExtensionManager(
             wv.post { wv.evaluateJavascript(jsCode, null) }
         }
     }
+
+    fun evaluateInBackgroundWorker(extId: String, jsCode: String) {
+        dispatchToBackgroundWorker(extId, jsCode)
+    }
+
+    fun hasBackgroundWorker(extId: String): Boolean = backgroundWorkers.containsKey(extId)
 
     private fun dispatchToBackgroundWorker(extId: String, jsCode: String) {
         runtimeScope.launch(Dispatchers.Main.immediate) {
@@ -1436,6 +1521,12 @@ class ExtensionManager(
                 publishBackgroundWebViews()
                 return true
             }
+        }
+        runCatching {
+            val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(412, android.view.View.MeasureSpec.EXACTLY)
+            val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(892, android.view.View.MeasureSpec.EXACTLY)
+            wv.measure(wSpec, hSpec)
+            wv.layout(0, 0, 412, 892)
         }
         wv.onResume()
         wv.loadDataWithBaseURL(
@@ -2471,5 +2562,26 @@ class KestrelPanelJsBridge(
     @JavascriptInterface
     fun setExtensionKeepAlive(enabled: Boolean, label: String): Boolean {
         return extensionManager.getRuntimeHostOrNull()?.setExtensionKeepAlive(enabled, label) ?: false
+    }
+
+    @JavascriptInterface
+    fun setAndoBotNotifMode(enabled: Boolean): Boolean {
+        KestrelBotRuntime.setNotifModeEnabled(appContextSafe(), enabled)
+        return true
+    }
+
+    @JavascriptInterface
+    fun getAndoBotNotifMode(): Boolean {
+        return KestrelBotRuntime.botSnapshot.value.notifModeEnabled
+    }
+
+    @JavascriptInterface
+    fun pinAndoBotWidget(): Boolean {
+        return com.example.widget.AndoBotWidgetProvider.requestPinWidget(appContextSafe())
+    }
+
+    private fun appContextSafe(): Context {
+        return KestrelBotRuntime.appContextOrNull()
+            ?: throw IllegalStateException("KestrelBotRuntime non initialisé")
     }
 }
